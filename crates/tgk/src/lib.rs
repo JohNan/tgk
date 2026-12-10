@@ -1,0 +1,96 @@
+//! Terminal Graphics Kit (`tgk`): interactive, full-motion graphics in the terminal.
+//!
+//! `tgk` renders rich content — web pages, charts, images, or your own pixel buffers — and
+//! streams it into terminals supporting the Kitty graphics protocol, complete with keyboard
+//! and mouse interaction. This crate provides the presentation engine, surface and display-mode
+//! management, the application event loop, and text-cell UI chrome, while re-exporting the
+//! supporting crates beneath it.
+//!
+//! # Quick start
+//!
+//! [`App`] owns the terminal session: it probes terminal capabilities, switches to raw mode,
+//! and restores the terminal cleanly on exit. Use [`App::show_frame`] to print a one-shot
+//! image into scrollback, or [`App::add_surface`] to mount a live [`Renderer`] (such as
+//! [`PixelSource`] for custom pixels or `ladybird` for web pages) inline, full-screen, in a
+//! cell region, or embedded in text output. Drive the session with [`App::next`].
+//!
+//! ```no_run
+//! use tgk::{
+//!     AlphaMode, App, Fit, FrameBuffer, FrameHandle, Options, PixelFormat, PixelRect, PixelSize,
+//! };
+//!
+//! // Build a 320×180 solid white frame.
+//! let size = PixelSize::new(320, 180);
+//! let mut picture = FrameBuffer::new(size, PixelFormat::Rgba8, AlphaMode::Straight);
+//! picture.pixels_mut().fill(255);
+//! picture.damage_mut().set_rect(PixelRect::from_size(size));
+//!
+//! let mut app = App::open(Options::default())?;
+//! app.show_frame(FrameHandle::owned(picture).view(), Fit::Shrink, None)?;
+//! app.close()?;
+//! # Ok::<(), tgk::AppError>(())
+//! ```
+//!
+//! See the crate examples for complete programs:
+//! - `picture` — renders an image into scrollback
+//! - `live_pixels` — animates custom pixels full-screen from a background thread (`cargo run -p tgk --example live_pixels`)
+//! - `embedded_web` — embeds a live web page inside terminal text output
+
+// Only the shared-memory mapping module (`shm`) is allowed to use `unsafe`.
+#![deny(unsafe_code)]
+// Library code must never write directly to stdout or stderr; all terminal output goes through
+// tgk's writer.
+#![warn(clippy::print_stdout, clippy::print_stderr)]
+
+// Declared first so its logging macros are visible to subsequent modules.
+#[macro_use]
+pub mod log;
+mod app;
+mod ids;
+mod image;
+mod metrics;
+mod pixel_source;
+pub mod png;
+mod presenter;
+mod shadow;
+pub mod shared;
+mod shm;
+mod synthetic;
+#[cfg(test)]
+#[allow(
+    dead_code,
+    reason = "a test utility shared by the crates; each uses part of it"
+)]
+mod test_rng;
+mod trace;
+mod transport;
+
+pub use crate::app::{
+    App, AppError, Clicks, ColorCorrection, DisplayMode, DynamicResolution, Event, Exit, KeyChord,
+    Keyboard, Options, RendererId, Shortcuts, Step, SurfaceId, SurfaceOptions, Toolbar,
+    ToolbarAction, frame_time,
+};
+pub use crate::ids::TGK_IDS;
+pub use crate::image::{Cells, Fit, ImageError, ImageFile, fit};
+pub use crate::metrics::{FrameRecord, Metrics, Summary};
+pub use crate::pixel_source::{PixelSender, PixelSource, SendError};
+pub use crate::presenter::{Preference, PresentError, Strategy};
+pub use crate::synthetic::{SyntheticControl, SyntheticRenderer, Workload};
+pub use crate::transport::{Transport, TransportError};
+pub use tgk_core::{
+    Activity, AlphaMode, Buttons, CellPos, CellRect, CellSize, Choice, ColorScheme, Command,
+    ConsoleEntry, ConsoleLevel, Dialog, DialogAnswer, DialogKind, EventSink, FrameBuffer,
+    FrameError, FrameHandle, FramePool, FrameView, GridSize, InputEvent, Menu, MenuItem,
+    PixelFormat, PixelPoint, PixelRect, PixelSize, PointerEvent, PointerKind, PointerShape,
+    Recycle, Region, RegionScratch, Renderer, RendererError, RendererEvent, Rgba8, UserDirectory,
+    Viewport, WheelEvent, json, kernel,
+};
+/// Ladybird web renderer and image decoder (re-exported `tgk-ladybird`, enabled by the `ladybird` feature).
+#[cfg(feature = "ladybird")]
+pub use tgk_ladybird as ladybird;
+/// Kitty graphics protocol commands, replies, Unicode placeholders, and escape-sequence tokenizer
+/// (re-exported `tgk-protocol`).
+pub use tgk_protocol as protocol;
+/// Terminal session management, raw mode, input parsing, capability probing, and buffered output
+/// (re-exported `tgk-term`).
+pub use tgk_term as term;

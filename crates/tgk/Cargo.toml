@@ -1,0 +1,38 @@
+[package]
+name = "tgk"
+description = "Terminal Graphics Kit — rich, interactive graphics for Kitty-compatible terminals"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+default = ["ladybird"]
+# Enables the Ladybird web renderer and image decoder (`tgk::ladybird`).
+ladybird = ["dep:tgk-ladybird"]
+# Enables PNG decoding for visual regression tests.
+png-decode = []
+
+[dependencies]
+miniz_oxide.workspace = true
+rustix.workspace = true
+tgk-core.workspace = true
+tgk-ladybird = { workspace = true, optional = true }
+tgk-protocol.workspace = true
+tgk-term.workspace = true
+
+[dev-dependencies]
+rustix = { workspace = true, features = ["time"] }
+tgk-protocol = { workspace = true, features = ["model"] }
+tgk-term = { workspace = true, features = ["harness"] }
+
+[[test]]
+name = "app"
+
+[[example]]
+name = "embedded_web"
+required-features = ["ladybird"]
+
+[lints]
+workspace = true

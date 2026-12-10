@@ -1,0 +1,7 @@
+# Pinned Rust toolchain (also our MSRV). Update `rust-version` in Cargo.toml when bumping this.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["clippy", "rustfmt"]
+# Installed so `cargo xtask ci` can cross-check Linux code paths from macOS.
+targets = ["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"]

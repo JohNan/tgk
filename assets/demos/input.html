@@ -1,0 +1,123 @@
+<!doctype html>
+<!--
+  Interactive input tester for `tg dev input`.
+  Logs keyboard, pointer, wheel, paste, focus, and visibility events and provides inputs,
+  select menus, dialogs, tooltips, and selectable text for testing.
+  SPDX-License-Identifier: MIT
+-->
+<html>
+<head>
+<meta charset="utf-8">
+<title>Input tester</title>
+<style>
+  :root { color-scheme: light dark; font: 15px/1.4 sans-serif; }
+  @media (prefers-color-scheme: dark) { body { color: #d8dce3; background: #1b1d23; } }
+  @media (prefers-color-scheme: light) { body { color: #22262e; background: #fbfaf7; } }
+  body { margin: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 0 2em; padding: 1em 1.5em; }
+  h1 { grid-column: 1 / -1; margin: 0 0 0.4em; font-size: 1.4em; }
+  h2 { font-size: 1em; margin: 0.8em 0 0.3em; text-transform: uppercase; letter-spacing: 0.05em; opacity: 0.7; }
+  .value { font-family: ui-monospace, Menlo, monospace; }
+  #log { font-family: ui-monospace, Menlo, monospace; font-size: 13px; margin: 0; padding: 0; list-style: none; }
+  #log li { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #pad { height: 140px; border: 1px dashed currentColor; border-radius: 6px; display: grid; place-items: center; user-select: none; }
+  input, textarea, select, button { font: inherit; }
+  textarea { width: 100%; height: 3.5em; box-sizing: border-box; }
+</style>
+<script src="bridge.js"></script>
+</head>
+<body>
+<h1>Input tester</h1>
+<section>
+  <h2>Pointer</h2>
+  <div id="pad">Click, drag, double-click, or scroll here</div>
+  <p>At <span class="value" id="position">–</span>, buttons <span class="value" id="buttons">–</span>,
+     clicks <span class="value" id="clicks">–</span>, wheel <span class="value" id="wheel">–</span></p>
+  <h2>Keys</h2>
+  <p>Last: <span class="value" id="key">–</span></p>
+  <h2>Window</h2>
+  <p>Focus <span class="value" id="focus">–</span>, visibility <span class="value" id="visibility">–</span>,
+     size <span class="value" id="size">–</span></p>
+  <h2>Fields</h2>
+  <p><input id="field" placeholder="Type or paste here"></p>
+  <p><textarea placeholder="Multi-line text area"></textarea></p>
+  <p><select id="choice">
+    <option>Apple</option><option>Banana</option>
+    <optgroup label="Citrus"><option>Lemon</option><option>Lime</option><option disabled>Yuzu</option></optgroup>
+  </select> <span class="value" id="chosen"></span></p>
+  <p><button id="alert">Alert</button> <button id="confirm">Confirm</button>
+     <button id="prompt">Prompt</button> <span class="value" id="answer"></span></p>
+  <p><a href="https://example.com/" title="Link tooltip (shown in the status bar)">A link</a> ·
+     <span title="Tooltips appear in the status bar">hover for a tooltip</span></p>
+  <p id="selectable">Select this sentence with your mouse and press Ctrl-C to copy it.</p>
+</section>
+<section>
+  <h2>Events</h2>
+  <ul id="log"></ul>
+</section>
+<script>
+  (() => {
+      "use strict";
+      const $ = (id) => document.getElementById(id);
+      const log = (text) => {
+          const item = document.createElement("li");
+          item.textContent = `${(performance.now() / 1000).toFixed(2)} ${text}`;
+          $("log").prepend(item);
+          while ($("log").children.length > 40) {
+              $("log").lastChild.remove();
+          }
+      };
+      const modifiers = (event) =>
+          ["ctrlKey", "altKey", "shiftKey", "metaKey"]
+              .filter((name) => event[name])
+              .map((name) => name.replace("Key", ""))
+              .join("+");
+      for (const type of ["keydown", "keyup"]) {
+          addEventListener(type, (event) => {
+              const held = modifiers(event);
+              const text = `${type} ${JSON.stringify(event.key)} ${event.code}` +
+                  (held ? ` ${held}` : "") + (event.repeat ? " repeat" : "");
+              $("key").textContent = text;
+              log(text);
+          });
+      }
+      const pad = $("pad");
+      for (const type of ["pointerdown", "pointerup", "click", "dblclick", "contextmenu", "pointerleave"]) {
+          pad.addEventListener(type, (event) => {
+              if (type === "contextmenu") {
+                  event.preventDefault();
+              }
+              log(`${type} at ${Math.round(event.offsetX)},${Math.round(event.offsetY)} button ${event.button}` +
+                  (event.detail ? ` detail ${event.detail}` : ""));
+              $("clicks").textContent = event.detail ?? "–";
+          });
+      }
+      addEventListener("pointermove", (event) => {
+          $("position").textContent = `${Math.round(event.clientX)}, ${Math.round(event.clientY)}`;
+          $("buttons").textContent = event.buttons;
+      });
+      pad.addEventListener("wheel", (event) => {
+          event.preventDefault();
+          const text = `${event.deltaX.toFixed(0)}, ${event.deltaY.toFixed(0)}` + (event.shiftKey ? " shift" : "");
+          $("wheel").textContent = text;
+          log(`wheel ${text}`);
+      }, { passive: false });
+      addEventListener("paste", (event) => log(`paste ${JSON.stringify(event.clipboardData?.getData("text/plain") ?? "")}`));
+      const windowState = () => {
+          $("focus").textContent = document.hasFocus() ? "yes" : "no";
+          $("visibility").textContent = document.visibilityState;
+          $("size").textContent = `${innerWidth}×${innerHeight} at ${devicePixelRatio}`;
+      };
+      for (const type of ["focus", "blur", "resize"]) {
+          addEventListener(type, () => { windowState(); log(type); });
+      }
+      document.addEventListener("visibilitychange", () => { windowState(); log(`visibility ${document.visibilityState}`); });
+      $("choice").addEventListener("change", () => { $("chosen").textContent = $("choice").value; log(`chose ${$("choice").value}`); });
+      $("alert").addEventListener("click", () => { alert("An alert from the page"); $("answer").textContent = "alert closed"; });
+      $("confirm").addEventListener("click", () => { $("answer").textContent = `confirm: ${confirm("Are you sure?")}`; });
+      $("prompt").addEventListener("click", () => { $("answer").textContent = `prompt: ${JSON.stringify(prompt("Your name?", "Ada"))}`; });
+      windowState();
+      tgk.rendered();
+  })();
+</script>
+</body>
+</html>

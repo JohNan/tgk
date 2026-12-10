@@ -1,0 +1,72 @@
+# Dependency policy enforced by `cargo deny check` (run via `cargo xtask ci`).
+# Docs: https://embarkstudios.github.io/cargo-deny/
+
+[graph]
+targets = [
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-unknown-linux-gnu",
+]
+all-features = true
+
+[advisories]
+unmaintained = "all"
+unsound = "all"
+yanked = "deny"
+ignore = []
+
+[licenses]
+# Allowed licenses policy (unused entries are fine).
+allow = [
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+    "Zlib",
+]
+unused-allowed-license = "allow"
+
+[bans]
+# Explicit allowlist so new dependencies (direct or transitive) require an intentional update.
+# Never leave this list empty — cargo-deny treats an empty allowlist as "allow everything".
+allow = [
+    { crate = "bpaf", reason = "CLI parsing for tg and xtask" },
+    { crate = "supports-color", reason = "terminal color detection for CLI help and tg doctor" },
+    { crate = "is_ci", reason = "CI detection used by supports-color" },
+    { crate = "owo-colors", reason = "ANSI styling used by bpaf" },
+    { crate = "rustix", reason = "safe POSIX syscalls (termios, poll, shared memory, processes)" },
+    { crate = "bitflags", reason = "flag types used by rustix" },
+    { crate = "errno", reason = "error codes for rustix and signal-hook" },
+    { crate = "libc", reason = "OS bindings for rustix on macOS, signal-hook, and divan" },
+    { crate = "linux-raw-sys", reason = "Linux syscall definitions for rustix" },
+    { crate = "signal-hook", reason = "delivers OS signals onto a background thread" },
+    { crate = "signal-hook-registry", reason = "signal handler registry for signal-hook" },
+    { crate = "miniz_oxide", reason = "pure-Rust zlib compression for inline pixel frames" },
+    { crate = "adler2", reason = "Adler-32 checksums for miniz_oxide" },
+    # Benchmark-only dev-dependencies (divan and its transitive crates).
+    { crate = "divan", reason = "micro-benchmarks for the frame pipeline" },
+    { crate = "divan-macros", reason = "#[divan::bench] macro" },
+    { crate = "anstyle", reason = "CLI styling for divan (via clap)" },
+    { crate = "cfg-if", reason = "platform config for divan" },
+    { crate = "clap", reason = "CLI parsing for divan" },
+    { crate = "clap_builder", reason = "clap internals for divan" },
+    { crate = "clap_lex", reason = "clap lexer for divan" },
+    { crate = "condtype", reason = "compile-time conditional types for divan" },
+    { crate = "proc-macro2", reason = "proc-macro support for divan-macros" },
+    { crate = "quote", reason = "code generation for divan-macros" },
+    { crate = "regex-lite", reason = "benchmark filtering for divan" },
+    { crate = "syn", reason = "Rust syntax parsing for divan-macros" },
+    { crate = "unicode-ident", reason = "identifier parsing for proc-macro2" },
+]
+allow-workspace = true
+multiple-versions = "deny"
+wildcards = "deny"
+# Unpublished workspace path dependencies don't carry version numbers.
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

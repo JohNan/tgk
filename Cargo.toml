@@ -1,0 +1,59 @@
+[workspace]
+members = ["crates/*", "xtask"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+# Keep in sync with rust-toolchain.toml (verified by xtask tests).
+rust-version = "1.100"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+# External crates also need an allowlist entry in deny.toml.
+bpaf = "0.9.29"
+miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
+rustix = { version = "1.1.6", default-features = false, features = [
+    "std",
+    "event",
+    "fs",
+    "mm",
+    "pipe",
+    "process",
+    "shm",
+    "stdio",
+    "termios",
+] }
+signal-hook = { version = "0.4.6", default-features = false, features = ["iterator"] }
+supports-color = "3.0.2"
+tgk = { path = "crates/tgk" }
+tgk-core = { path = "crates/tgk-core" }
+tgk-ladybird = { path = "crates/tgk-ladybird" }
+tgk-protocol = { path = "crates/tgk-protocol" }
+tgk-term = { path = "crates/tgk-term" }
+divan = { version = "0.1.21", default-features = false }
+
+# Every workspace crate opts into these via `[lints] workspace = true`.
+[workspace.lints.rust]
+missing_debug_implementations = "warn"
+missing_docs = "warn"
+unreachable_pub = "warn"
+unsafe_op_in_unsafe_fn = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+multiple_unsafe_ops_per_block = "deny"
+undocumented_unsafe_blocks = "deny"
+# Allowed in tests via clippy.toml.
+unwrap_used = "deny"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
+[profile.bench]
+# Keep debug symbols for profilers.
+debug = true

@@ -1,0 +1,27 @@
+{
+  "title": { "text": "Requests per second", "left": "center" },
+  "tooltip": { "trigger": "axis" },
+  "legend": { "data": ["api", "web"], "bottom": 0 },
+  "grid": { "left": 50, "right": 30, "top": 50, "bottom": 50 },
+  "xAxis": {
+    "type": "category",
+    "boundaryGap": false,
+    "data": ["00:00", "02:00", "04:00", "06:00", "08:00", "10:00", "12:00", "14:00", "16:00", "18:00", "20:00", "22:00"]
+  },
+  "yAxis": { "type": "value" },
+  "series": [
+    {
+      "name": "api",
+      "type": "line",
+      "smooth": true,
+      "areaStyle": { "opacity": 0.2 },
+      "data": [120, 98, 87, 102, 260, 410, 455, 430, 470, 390, 250, 160]
+    },
+    {
+      "name": "web",
+      "type": "line",
+      "smooth": true,
+      "data": [80, 60, 52, 70, 180, 320, 360, 345, 380, 300, 190, 110]
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+[package]
+name = "tgk-core"
+description = "Core types shared across tgk: geometry, pixel formats, frames, input events, and the Renderer trait"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dev-dependencies]
+divan.workspace = true
+
+[[bench]]
+name = "kernels"
+harness = false
+
+[lints]
+workspace = true

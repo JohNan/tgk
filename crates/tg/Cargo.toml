@@ -1,0 +1,22 @@
+[package]
+name = "tg"
+description = "CLI for displaying images, interactive charts, and web pages in the terminal"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+bpaf = { workspace = true, features = ["autocomplete", "bright-color"] }
+supports-color.workspace = true
+tgk.workspace = true
+
+[dev-dependencies]
+tgk = { workspace = true, features = ["png-decode"] }
+tgk-term = { workspace = true, features = ["harness"] }
+tgk-protocol = { workspace = true, features = ["model"] }
+miniz_oxide.workspace = true
+
+[lints]
+workspace = true

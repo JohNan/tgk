@@ -1,0 +1,28 @@
+[package]
+name = "tgk-term"
+description = "Terminal session management for tgk: raw mode, capability probing, input decoding, and output"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+rustix.workspace = true
+signal-hook.workspace = true
+tgk-core.workspace = true
+tgk-protocol.workspace = true
+
+[features]
+# Enables a pseudo-terminal test harness for interactive terminal tests.
+harness = ["rustix/pty"]
+
+[dev-dependencies]
+rustix = { workspace = true, features = ["pty"] }
+
+[[test]]
+name = "terminal"
+required-features = ["harness"]
+
+[lints]
+workspace = true

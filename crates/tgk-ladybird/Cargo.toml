@@ -1,0 +1,15 @@
+[package]
+name = "tgk-ladybird"
+description = "Ladybird browser renderer for tgk: host management, wire protocol, and shared-memory frames"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+rustix.workspace = true
+tgk-core.workspace = true
+
+[lints]
+workspace = true

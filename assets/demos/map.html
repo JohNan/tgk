@@ -1,0 +1,27 @@
+<!doctype html>
+<!--
+  Procedurally generated pannable map for `tg dev motion` and `tg bench --renderer ladybird`.
+  Supports drag-with-inertia and wheel panning; full-frame motion exercises dynamic resolution.
+  SPDX-License-Identifier: MIT
+-->
+<html>
+<head>
+<meta charset="utf-8">
+<title>Map</title>
+<style>
+  html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #16324f; }
+  canvas { display: block; width: 100vw; height: 100vh; cursor: grab; touch-action: none; }
+  canvas.dragging { cursor: grabbing; }
+  #where {
+    position: fixed; left: 12px; top: 10px; padding: 4px 8px; border-radius: 4px;
+    font: 13px/1.3 sans-serif; color: #e8eef5; background: rgba(10, 20, 30, 0.7);
+  }
+</style>
+<script src="bridge.js"></script>
+</head>
+<body>
+<canvas id="map"></canvas>
+<div id="where">Drag to pan</div>
+<script src="map.js"></script>
+</body>
+</html>

@@ -1,0 +1,11 @@
+# Build output
+/target/
+
+# Local tool state
+.DS_Store
+*.swp
+*.profraw
+/fuzz/artifacts/
+/fuzz/corpus/
+/fuzz/coverage/
+/fuzz/target/

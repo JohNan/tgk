@@ -1,0 +1,243 @@
+# Builds, verifies, and attests release packages for a version tag, then creates a draft GitHub
+# release for manual review (see docs/releasing.md). Never auto-publishes.
+# macOS signing/notarization uses secrets from the protected `release` environment.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check-tag:
+    name: Check the tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      # Third-party actions must be pinned to commit SHAs for supply-chain security.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check that tag matches Cargo.toml version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+          if [ "$TAG" != "v$version" ]; then
+            echo "Tag $TAG does not match version $version in Cargo.toml." >&2
+            exit 1
+          fi
+
+  linux:
+    name: Linux x86_64
+    needs: check-tag
+    runs-on: ubuntu-24.04
+    # Clean build from scratch (no caches) including Ladybird and its dependencies.
+    timeout-minutes: 360
+    permissions:
+      contents: read
+      id-token: write # Signs build attestations.
+      attestations: write # Stores attestations on the repo.
+      artifact-metadata: write # Links attestations to release artifacts.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Free disk space for Ladybird build
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Install the Rust toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+
+      - name: Build Ladybird in the Linux container
+        run: cargo xtask linux ladybird
+
+      - name: Build Ladybird runtime
+        run: cargo xtask linux runtime
+
+      - name: Build Linux packages
+        run: cargo xtask linux package
+
+      # Smoke-test the .deb inside clean Ubuntu/Debian containers as both root and a regular user.
+      - name: Smoke-test Debian package in clean containers
+        run: |
+          for image in \
+            docker.io/library/ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 \
+            docker.io/library/debian:13@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2
+          do
+            docker run --rm --volume "$PWD/target/linux-x86_64/package:/packages:ro" "$image" \
+              sh -euc '
+                apt-get update -qq
+                apt-get install -y -qq /packages/tgk_*.deb > /dev/null
+                printf "%s" "{\"series\": [{\"type\": \"pie\", \"data\": [1, 2, 3]}]}" > /tmp/chart.json
+                useradd --create-home user
+                for who in root user; do
+                  su "$who" -c "tg --runtime" | tee /tmp/runtime
+                  grep -q "(bundled runtime " /tmp/runtime
+                  su "$who" -c "tg chart --output /tmp/$who.png /tmp/chart.json"
+                  test "$(od -An -tx1 -N8 "/tmp/$who.png" | tr -d " \n")" = 89504e470d0a1a0a
+                done
+              '
+          done
+
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            target/linux-x86_64/package/*.tar.gz
+            target/linux-x86_64/package/*.deb
+            target/linux-x86_64/package/*-sources.tar
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-x86_64
+          path: |
+            target/linux-x86_64/package/*.tar.gz
+            target/linux-x86_64/package/*.deb
+            target/linux-x86_64/package/*-sources.tar
+          if-no-files-found: error
+
+  macos:
+    name: macOS arm64
+    needs: check-tag
+    runs-on: macos-26
+    timeout-minutes: 360
+    # Holds the Developer ID cert + password and App Store Connect notarization API key.
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Ladybird build dependencies
+        run: brew install autoconf autoconf-archive automake libtool nasm ninja pkg-config
+
+      - name: Install the Rust toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+
+      # Import the signing cert and notarytool credentials into a temporary keychain that is
+      # removed at the end of the job. Set as default so notarytool finds the profile.
+      - name: Set up signing and notarization
+        env:
+          CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          API_KEY: ${{ secrets.APPLE_API_KEY }}
+          API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password="$(openssl rand -base64 32)"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          printf '%s' "$CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" -P "$CERTIFICATE_PASSWORD" \
+            -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/certificate.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" \
+            > /dev/null
+          read -r -a keychains <<< "$(security list-keychains -d user | tr -d '"')"
+          security list-keychains -d user -s "$keychain" "${keychains[@]}"
+          default="$(security default-keychain -d user | tr -d '" ')"
+          security default-keychain -d user -s "$keychain"
+          printf '%s' "$API_KEY" > "$RUNNER_TEMP/notary.p8"
+          xcrun notarytool store-credentials tgk-notary --key "$RUNNER_TEMP/notary.p8" \
+            --key-id "$API_KEY_ID" --issuer "$API_ISSUER" --keychain "$keychain"
+          rm "$RUNNER_TEMP/notary.p8"
+          identity="$(security find-identity -v -p codesigning "$keychain" \
+            | awk '/"Developer ID Application: / { print $2; exit }')"
+          if [ -z "$identity" ]; then
+            echo "The certificate is not a Developer ID Application certificate." >&2
+            exit 1
+          fi
+          {
+            echo "IDENTITY=$identity"
+            echo "KEYCHAIN=$keychain"
+            echo "DEFAULT_KEYCHAIN=$default"
+          } >> "$GITHUB_ENV"
+
+      - name: Build Ladybird
+        run: cargo xtask ladybird
+
+      - name: Build, sign, and notarize Ladybird runtime
+        run: cargo xtask runtime --identity "$IDENTITY" --notary-profile tgk-notary
+
+      - name: Build, sign, and notarize macOS package
+        run: cargo xtask package --identity "$IDENTITY" --notary-profile tgk-notary
+
+      - name: Remove the keychain
+        if: always()
+        run: |
+          if [ -n "${DEFAULT_KEYCHAIN:-}" ]; then
+            security default-keychain -d user -s "$DEFAULT_KEYCHAIN"
+          fi
+          if [ -n "${KEYCHAIN:-}" ]; then
+            security delete-keychain "$KEYCHAIN"
+          fi
+
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            target/package/*.zip
+            target/package/*-sources.tar
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-arm64
+          path: |
+            target/package/*.zip
+            target/package/*-sources.tar
+          if-no-files-found: error
+
+      # Uploaded so a maintainer can commit Casks/tgk.rb to the Homebrew tap after publishing.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: homebrew-cask
+          path: target/package/tgk.rb
+          if-no-files-found: error
+
+  draft:
+    name: Draft the release
+    needs: [linux, macos]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write # Drafts the release.
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: "{linux-x86_64,macos-arm64}"
+          path: assets
+          merge-multiple: true
+
+      - name: Create draft release with packages and SHA256SUMS
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          cd assets
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+          gh release create "$TAG" --draft --verify-tag --title "tgk ${TAG#v}" \
+            --notes "How to verify these files: https://github.com/$GH_REPO/blob/$TAG/SECURITY.md#verifying-a-download" \
+            -- *

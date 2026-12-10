@@ -1,0 +1,65 @@
+<!doctype html>
+<!--
+  Animated Apache ECharts showcase for `tg demo`.
+  Starts playing once tg sends the terminal's theme and background color over the page bridge.
+  SPDX-License-Identifier: MIT
+-->
+<html>
+<head>
+<meta charset="utf-8">
+<title>Charts</title>
+<style>
+  html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; }
+  /* Non-interactive showcase: ignore pointer hover/click. */
+  #chart {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    transition: opacity 250ms ease-in-out;
+  }
+  #caption, #paused {
+    position: absolute;
+    bottom: 2.6vmin;
+    font-stretch: condensed;
+    font-weight: 600;
+    font-size: clamp(15px, 4.8vmin, 46px);
+    line-height: 1.2;
+    white-space: nowrap;
+    opacity: 0;
+  }
+  #caption {
+    left: 3.4vmin;
+    transform: translateY(0.3em);
+    transition: opacity 250ms ease-out, transform 250ms ease-out;
+  }
+  #caption.shown { opacity: 1; transform: none; }
+  /* Pause icon: two vertical bars aligned to the caption's cap height. */
+  #paused {
+    right: 3.4vmin;
+    transition: opacity 250ms ease-out;
+  }
+  #paused span {
+    display: inline-block;
+    width: 0.2em;
+    height: 0.7em;
+    margin-left: 0.16em;
+    border-radius: 0.03em;
+    background: currentColor;
+  }
+  #paused.shown { opacity: 1; }
+</style>
+<script src="bridge.js"></script>
+<script src="echarts.min.js"></script>
+<script src="word-cloud.auto.min.js"></script>
+<script src="liquid-fill.auto.min.js"></script>
+</head>
+<body>
+<div id="chart"></div>
+<div id="caption"></div>
+<div id="paused"><span></span><span></span></div>
+<script src="walkthrough.js"></script>
+</body>
+</html>
