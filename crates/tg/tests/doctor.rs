@@ -118,6 +118,20 @@ Color correction  {correction}
 }
 
 #[test]
+fn reports_iterm2_cells_from_the_window_size() {
+    // iTerm2 3.7 reports cells in points, while its window size is in device pixels.
+    let report = plain(&without_host(Profile::iterm2(), &["doctor"]));
+    for line in [
+        "Terminal          iTerm2 3.7.9\n",
+        "Size              80×24 cells, cell 14×34 px (from window size; terminal reported 7×17 \
+         px), text area 560×408 px\n",
+        "Pixel ratio       2 (estimated from cell height)\n",
+    ] {
+        assert!(report.contains(line), "{line:?} in {report}");
+    }
+}
+
+#[test]
 fn reports_in_color_on_a_terminal() {
     let report = without_host(Profile::ghostty(), &["doctor"]);
     // Labels in yellow, working checks in green, missing host in red.

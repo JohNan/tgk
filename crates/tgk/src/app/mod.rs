@@ -2138,10 +2138,18 @@ impl App {
         }
     }
 
-    /// Re-lays out surfaces after a window resize and queries updated cell dimensions (in case a
-    /// font change triggered the resize) plus cursor position for direct inline surfaces.
+    /// Re-lays out surfaces after a window resize and refreshes cell dimensions (in case a font
+    /// change triggered the resize). Uses `size` when [`Capabilities::cells_from_window`] is true,
+    /// or queries the terminal otherwise. Also refreshes iTerm2's display scale for pointer
+    /// coordinates and queries cursor position for direct inline surfaces.
     fn resize(&mut self, size: WindowSize) -> Result<(), AppError> {
-        let cell = self.cell.or_else(|| size.cell_size());
+        let window = size.cell_size();
+        let from_window = self.capabilities().cells_from_window();
+        let cell = if from_window {
+            window.or(self.cell)
+        } else {
+            self.cell.or(window)
+        };
         if size.grid == self.grid && cell == self.cell {
             return Ok(());
         }
@@ -2152,7 +2160,12 @@ impl App {
             self.answer(closed);
         }
         let mut batch = self.batch();
-        sequence::query_cell_pixels(&mut batch);
+        if !from_window {
+            sequence::query_cell_pixels(&mut batch);
+        }
+        if self.capabilities().mouse_point_scale().is_some() {
+            sequence::query_cell_points(&mut batch);
+        }
         // Reflow may shift direct-placed inline surfaces; query the cursor below them and pause
         // their frame presentation until the reply arrives.
         if self

@@ -12,6 +12,7 @@
 //! | [`Reply::Color`] (OSC 4, 10, 11, 12) | `OSC 11 ; rgb:1d1d/1f1f/2121 ST` |
 //! | [`Reply::TextAreaPixels`], [`Reply::CellPixels`], [`Reply::TextAreaCells`] | `CSI 4 ; h ; w t`, `CSI 6 ; h ; w t`, `CSI 8 ; rows ; cols t` |
 //! | [`Reply::Resize`] (in-band, mode 2048) | `CSI 48 ; rows ; cols ; h ; w t` |
+//! | [`Reply::CellPoints`] (iTerm2) | `OSC 1337 ; ReportCellSize=17;7;2 ST` |
 //! | [`Reply::KeyboardFlags`] | `CSI ? flags u` |
 //! | [`Reply::CursorPosition`] (DECXCPR) | `CSI ? row ; col [; page] R` |
 //! | [`Reply::CursorPosition`] (CPR, via [`plain_cursor_position`] only) | `CSI row ; col R` |
@@ -70,6 +71,8 @@ pub enum Reply {
     },
     /// In-band window resize notification (DEC mode 2048).
     Resize(ResizeReport),
+    /// iTerm2 cell size in points and display scale (`OSC 1337 ; ReportCellSize` reply).
+    CellPoints(CellPoints),
     /// Active Kitty keyboard protocol enhancement flags (`CSI ? u` reply).
     KeyboardFlags(KeyboardFlags),
     /// Zero-based cursor position from `DECXCPR` (`CSI ? 6 n`) or plain `CPR` (`CSI 6 n`, parsed
@@ -98,7 +101,9 @@ impl Reply {
             Token::Apc(body) => GraphicsReply::parse(body).map(Self::Graphics),
             Token::Csi(csi) => parse_csi(csi),
             Token::Dcs(dcs) => parse_dcs(dcs),
-            Token::Osc(osc) => ColorReport::parse(osc).map(Self::Color),
+            Token::Osc(osc) => ColorReport::parse(osc)
+                .map(Self::Color)
+                .or_else(|| CellPoints::parse(osc).map(Self::CellPoints)),
             _ => None,
         }
     }
@@ -642,6 +647,51 @@ pub struct ResizeReport {
     pub height_px: u32,
     /// Text-area width in device pixels.
     pub width_px: u32,
+}
+
+/// iTerm2 cell size report (`OSC 1337 ; ReportCellSize=height;width;scale ST`).
+///
+/// Values are stored in hundredths to preserve iTerm2's two decimal places.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct CellPoints {
+    /// Cell width in hundredths of a point.
+    pub width: u32,
+    /// Cell height in hundredths of a point.
+    pub height: u32,
+    /// Device pixels per point, in hundredths (`200` on a Retina display).
+    pub scale: u32,
+}
+
+impl CellPoints {
+    fn parse(osc: &Osc<'_>) -> Option<Self> {
+        let values = osc.data.strip_prefix(b"1337;ReportCellSize=")?;
+        let mut values = std::str::from_utf8(values).ok()?.split(';');
+        let mut next = || {
+            values
+                .next()
+                .and_then(hundredths)
+                .filter(|&value| value > 0)
+        };
+        let (height, width, scale) = (next()?, next()?, next()?);
+        values.next().is_none().then_some(Self {
+            width,
+            height,
+            scale,
+        })
+    }
+}
+
+/// Parses a decimal with at most two fractional digits (`17`, `7.5`, `2.00`) as hundredths.
+fn hundredths(text: &str) -> Option<u32> {
+    let (whole, fraction) = text.split_once('.').unwrap_or((text, "00"));
+    let cents = match fraction.len() {
+        1 => decimal(fraction.as_bytes())? * 10,
+        2 => decimal(fraction.as_bytes())?,
+        _ => return None,
+    };
+    decimal(whole.as_bytes())?
+        .checked_mul(100)?
+        .checked_add(cents)
 }
 
 /// Decodes `text` as lossy UTF-8, replaces control characters with `U+FFFD`, and truncates to at

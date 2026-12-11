@@ -210,6 +210,7 @@ impl Terminal {
         let mut decoder = Decoder::with_paste_limit(options.paste_limit);
         let (capabilities, pending) = probe::run(&tty, options.probe_timeout, &mut decoder);
         decoder.set_extended_cursor_reports(capabilities.extended_cursor_reports);
+        decoder.set_mouse_point_scale(capabilities.mouse_point_scale());
         let duplicate = |tty: &Tty| {
             tty.duplicate()
                 .map_err(io_error("duplicate terminal file descriptor"))

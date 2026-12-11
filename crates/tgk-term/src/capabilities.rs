@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use tgk_core::json::Json;
 use tgk_core::{CellSize, ColorScheme, PixelSize, Rgba8};
-use tgk_protocol::reply::{DeviceAttributes, FeatureReply, ModeState, TerminalVersion, printable};
+use tgk_protocol::reply::{
+    CellPoints, DeviceAttributes, FeatureReply, ModeState, TerminalVersion, printable,
+};
 use tgk_protocol::sequence::{DecMode, Framing, KeyboardFlags};
 
 use crate::tty::{TtySource, WindowSize};
@@ -53,6 +55,8 @@ pub struct Capabilities {
     pub cell_size: Option<CellSize>,
     /// Text-area size in pixels reported by the terminal (`CSI 14 t`).
     pub text_area: Option<PixelSize>,
+    /// Cell size in points and display scale reported by iTerm2 (`OSC 1337 ; ReportCellSize`).
+    pub cell_points: Option<CellPoints>,
     /// Default foreground color (`OSC 10`).
     pub foreground: Option<Rgba8>,
     /// Default background color (`OSC 11`).
@@ -339,11 +343,33 @@ impl Capabilities {
     }
 
     /// Returns the cell size from `CSI 16 t`, falling back to `TIOCGWINSZ` pixel dimensions divided
-    /// by the grid size.
+    /// by the grid size. Prefers the window size when [`Capabilities::cells_from_window`] is true.
     #[must_use]
     pub fn effective_cell_size(&self) -> Option<CellSize> {
-        self.cell_size
-            .or_else(|| self.window.and_then(|window| window.cell_size()))
+        let window = self.window.and_then(|window| window.cell_size());
+        if self.cells_from_window() {
+            window.or(self.cell_size)
+        } else {
+            self.cell_size.or(window)
+        }
+    }
+
+    /// Returns `true` if the cell size should come from the window size instead of `CSI 16 t`.
+    ///
+    /// iTerm2 3.7 reports `CSI 16 t` in points, which on a Retina display are half the device
+    /// pixels its Kitty graphics use per cell. Its window size is already in device pixels.
+    #[must_use]
+    pub fn cells_from_window(&self) -> bool {
+        self.names("iterm2")
+    }
+
+    /// Returns device pixels per point (in hundredths) when the terminal reports SGR-Pixels mouse
+    /// positions in points, as iTerm2 does.
+    #[must_use]
+    pub fn mouse_point_scale(&self) -> Option<u32> {
+        self.cell_points
+            .filter(|_| self.names("iterm2"))
+            .map(|points| points.scale)
     }
 
     /// Estimates the display's device pixel ratio from cell height (cells >= 23 px tall indicate
@@ -380,9 +406,9 @@ impl Capabilities {
         }
     }
 
-    fn names_ghostty(&self) -> bool {
+    fn names(&self, name: &str) -> bool {
         self.graphics_terminal()
-            .is_some_and(|version| version.name.eq_ignore_ascii_case("ghostty"))
+            .is_some_and(|version| version.name.eq_ignore_ascii_case(name))
     }
 
     /// Returns the Ghostty-embedding app if both the environment variable and `XTVERSION` confirm it.
@@ -390,7 +416,7 @@ impl Capabilities {
     pub fn ghostty_app(&self) -> Option<GhosttyApp> {
         self.environment
             .ghostty_app()
-            .filter(|_| self.names_ghostty())
+            .filter(|_| self.names("ghostty"))
     }
 
     /// Returns `true` if Ghostty's renderer draws images (which interprets image RGB as Display P3).
@@ -398,7 +424,7 @@ impl Capabilities {
     /// True for Ghostty itself (directly or outside tmux) and cmux, but false for Herdr.
     #[must_use]
     pub fn drawn_by_ghostty(&self) -> bool {
-        self.names_ghostty() && self.ghostty_app() != Some(GhosttyApp::Herdr)
+        self.names("ghostty") && self.ghostty_app() != Some(GhosttyApp::Herdr)
     }
 
     /// Returns `true` if the terminal renders images placed below cell backgrounds
@@ -472,6 +498,7 @@ impl Capabilities {
             ),
             ("cell", size(self.cell_size.map(CellSize::as_pixels))),
             ("text_area", size(self.text_area)),
+            ("cell_points", Json::from(self.cell_points.map(points_json))),
             ("device_pixel_ratio", Json::from(self.device_pixel_ratio())),
             (
                 "colors",
@@ -594,6 +621,15 @@ fn version_json(version: &TerminalVersion) -> Json {
     Json::object([
         ("name", Json::from(version.name.as_str())),
         ("version", Json::from(version.version.as_deref())),
+    ])
+}
+
+fn points_json(points: CellPoints) -> Json {
+    let value = |hundredths: u32| Json::from(f64::from(hundredths) / 100.0);
+    Json::object([
+        ("width_pt", value(points.width)),
+        ("height_pt", value(points.height)),
+        ("scale", value(points.scale)),
     ])
 }
 
@@ -839,6 +875,12 @@ impl Capabilities {
             None => "unknown".to_owned(),
         };
         match (self.cell_size, self.effective_cell_size()) {
+            (Some(reported), Some(cell)) if reported != cell => {
+                let _ = write!(
+                    size,
+                    ", cell {cell} (from window size; terminal reported {reported})"
+                );
+            }
             (Some(cell), _) => {
                 let _ = write!(size, ", cell {cell}");
             }
@@ -970,6 +1012,7 @@ mod tests {
             }),
             cell_size: Some(CellSize::new(16, 34)),
             text_area: Some(PixelSize::new(3200, 1904)),
+            cell_points: None,
             foreground: Some(Rgba8::opaque(0xc5, 0xc8, 0xc6)),
             background: Some(Rgba8::opaque(0x1d, 0x1f, 0x21)),
             color_scheme: Some(ColorScheme::Dark),
@@ -1021,6 +1064,66 @@ mod tests {
         assert!(!capabilities.graphics.is_local());
         capabilities.graphics.inline = Transport::NoReply;
         assert!(!capabilities.graphics.is_supported());
+    }
+
+    #[test]
+    fn iterm2_cells_come_from_the_window_size() {
+        // iTerm2 3.7.9 on Retina reports `CSI 16 t` in points (7×17), not device pixels (14×34).
+        let mut capabilities = ghostty();
+        let iterm2 = TerminalVersion {
+            name: "iTerm2".into(),
+            version: Some("3.7.9".into()),
+        };
+        capabilities.version = Some(iterm2.clone());
+        capabilities.window = Some(WindowSize::from_kernel(80, 25, 1120, 850));
+        capabilities.cell_size = Some(CellSize::new(7, 17));
+        assert!(capabilities.cells_from_window());
+        assert_eq!(
+            capabilities.effective_cell_size(),
+            Some(CellSize::new(14, 34))
+        );
+        assert_eq!(capabilities.device_pixel_ratio(), 2.0);
+        // Mouse scaling stays off until iTerm2 reports its display scale.
+        assert_eq!(capabilities.mouse_point_scale(), None);
+        capabilities.cell_points = Some(CellPoints {
+            width: 700,
+            height: 1700,
+            scale: 200,
+        });
+        assert_eq!(capabilities.mouse_point_scale(), Some(200));
+        let json = capabilities.to_json().to_string();
+        assert!(
+            json.contains(r#""cell_points":{"width_pt":7,"height_pt":17,"scale":2}"#),
+            "{json}"
+        );
+        // Fall back to CSI 16 t when the window size has no pixel dimensions.
+        capabilities.window = Some(WindowSize::from_kernel(80, 25, 0, 0));
+        assert_eq!(
+            capabilities.effective_cell_size(),
+            Some(CellSize::new(7, 17))
+        );
+        // Inside tmux, check the outer terminal.
+        capabilities.window = Some(WindowSize::from_kernel(80, 25, 1120, 850));
+        capabilities.version = Some(TerminalVersion {
+            name: "tmux".into(),
+            version: Some("3.8".into()),
+        });
+        capabilities.tmux = Some(Tmux {
+            passthrough: true,
+            outer: Some(iterm2),
+        });
+        assert_eq!(
+            capabilities.effective_cell_size(),
+            Some(CellSize::new(14, 34))
+        );
+        capabilities.tmux = None;
+        assert!(!capabilities.cells_from_window());
+        assert_eq!(
+            capabilities.effective_cell_size(),
+            Some(CellSize::new(7, 17))
+        );
+        // Non-iTerm2 terminals do not scale mouse positions even when cell_points is set.
+        assert_eq!(capabilities.mouse_point_scale(), None);
     }
 
     #[test]

@@ -6,8 +6,8 @@ use tgk_protocol::sequence::{DecMode, KeyboardFlags};
 /// Behavior profile for the scripted test terminal (identity, graphics, modes, keyboard, sizes,
 /// and colors).
 ///
-/// Built-in constructors replicate real terminals (`ghostty`, `kitty`, `cmux`, `tmux`, and a
-/// plain no-graphics terminal). Fields are public so tests can tweak individual capabilities.
+/// Built-in constructors replicate real terminals (`ghostty`, `kitty`, `iterm2`, `cmux`, `tmux`,
+/// and a plain no-graphics terminal). Fields are public so tests can tweak individual capabilities.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Profile {
@@ -21,8 +21,13 @@ pub struct Profile {
     pub modes: &'static [DecMode],
     /// Supported Kitty keyboard protocol flags, or `None` if unsupported.
     pub keyboard: Option<KeyboardFlags>,
-    /// Cell size in pixels reported for `CSI 16 t`, if any.
+    /// Cell size in device pixels, if known. Used for window dimensions, and for `CSI 14 t` and
+    /// `CSI 16 t` replies unless [`Profile::reports_points`] is set.
     pub cell_size: Option<CellSize>,
+    /// Whether the terminal reports sizes in points on a 2× display (like iTerm2 3.7): `CSI 14 t`
+    /// and `CSI 16 t` reply at half the pixel size, and `OSC 1337 ; ReportCellSize` reports a
+    /// scale of 2.
+    pub reports_points: bool,
     /// Default foreground color (`OSC 10`), if reported.
     pub foreground: Option<Rgba8>,
     /// Default background color (`OSC 11`), if reported.
@@ -169,6 +174,7 @@ impl Profile {
             modes: MODES_GHOSTTY_KITTY,
             keyboard: Some(KeyboardFlags::ALL),
             cell_size: Some(CellSize::new(16, 34)),
+            reports_points: false,
             foreground: Some(Rgba8::opaque(0xff, 0xff, 0xff)),
             background: Some(Rgba8::opaque(0x28, 0x2c, 0x34)),
             color_scheme: Some(ColorScheme::Light),
@@ -204,12 +210,41 @@ impl Profile {
             modes: MODES_GHOSTTY_KITTY,
             keyboard: Some(KeyboardFlags::ALL),
             cell_size: Some(CellSize::new(18, 36)),
+            reports_points: false,
             foreground: Some(Rgba8::opaque(0xdd, 0xdd, 0xdd)),
             background: Some(Rgba8::opaque(0x00, 0x00, 0x00)),
             color_scheme: Some(ColorScheme::Dark),
             extended_cursor_reports: true,
             passthrough: None,
             environment: vec![("TERM", "xterm-kitty"), ("COLORTERM", "truecolor")],
+        }
+    }
+
+    /// iTerm2 3.7.9 on a Retina display (all local transports, no feature queries, all keyboard
+    /// flags, 14×34 px cells reported as 7×17 pt by `CSI 16 t`, light colors).
+    #[must_use]
+    pub fn iterm2() -> Self {
+        Self {
+            version: Some("iTerm2 3.7.9"),
+            device_attributes: "?64;1;2;4;6;17;18;21;22;52",
+            graphics: Some(GraphicsProfile::local(ErrorStyle::Kitty, false)),
+            modes: MODES_GHOSTTY_KITTY,
+            keyboard: Some(KeyboardFlags::ALL),
+            cell_size: Some(CellSize::new(14, 34)),
+            reports_points: true,
+            foreground: Some(Rgba8::opaque(0x10, 0x10, 0x10)),
+            background: Some(Rgba8::opaque(0xfa, 0xfa, 0xfa)),
+            color_scheme: Some(ColorScheme::Light),
+            extended_cursor_reports: true,
+            passthrough: None,
+            environment: vec![
+                ("TERM", "xterm-256color"),
+                ("TERM_PROGRAM", "iTerm.app"),
+                ("TERM_PROGRAM_VERSION", "3.7.9"),
+                ("LC_TERMINAL", "iTerm2"),
+                ("LC_TERMINAL_VERSION", "3.7.9"),
+                ("COLORTERM", "truecolor"),
+            ],
         }
     }
 
@@ -242,6 +277,7 @@ impl Profile {
             modes: MODES_BASIC,
             keyboard: None,
             cell_size: None,
+            reports_points: false,
             foreground: None,
             background: None,
             color_scheme: None,
@@ -261,6 +297,7 @@ impl Profile {
             modes: MODES_TMUX,
             keyboard: None,
             cell_size: Some(CellSize::new(16, 34)),
+            reports_points: false,
             foreground: Some(Rgba8::opaque(0xff, 0xff, 0xff)),
             background: Some(Rgba8::opaque(0x28, 0x2c, 0x34)),
             color_scheme: Some(ColorScheme::Light),

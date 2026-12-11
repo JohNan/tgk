@@ -26,7 +26,9 @@ use tgk_core::{CellSize, ColorScheme, PixelSize, Rgba8};
 use tgk_protocol::kitty::{
     Action, FeatureQuery, ImageId, Medium, Pixels, Query, TEMPORARY_FILE_MARKER,
 };
-use tgk_protocol::reply::{ColorSlot, GraphicsReply, ModeState, Reply, TerminalVersion};
+use tgk_protocol::reply::{
+    CellPoints, ColorSlot, GraphicsReply, ModeState, Reply, TerminalVersion,
+};
 use tgk_protocol::sequence::{self, DecMode, Framing, KeyboardFlags};
 
 use crate::capabilities::{
@@ -117,6 +119,9 @@ fn write_queries(out: &mut Vec<u8>, base: NonZeroU32, objects: &Objects) {
     }
     sequence::query_cell_pixels(out);
     sequence::query_text_area_pixels(out);
+    // Sent ahead of XTVERSION: replies arrive in order, so even if the probe times out, knowing
+    // the terminal is iTerm2 means its scale has arrived too.
+    sequence::query_cell_points(out);
     sequence::query_foreground(out);
     sequence::query_background(out);
     sequence::query_version(out);
@@ -296,6 +301,7 @@ struct Answers {
     keyboard: Vec<KeyboardFlags>,
     cell_size: Option<CellSize>,
     text_area: Option<PixelSize>,
+    cell_points: Option<CellPoints>,
     foreground: Option<Rgba8>,
     background: Option<Rgba8>,
     color_scheme: Option<ColorScheme>,
@@ -373,6 +379,7 @@ impl Answers {
             Reply::TextAreaPixels { width, height } if width > 0 && height > 0 => {
                 self.text_area = Some(PixelSize::new(width, height));
             }
+            Reply::CellPoints(points) => self.cell_points = Some(points),
             Reply::Color(color) => {
                 let [r, g, b] = color.color.to_rgb8();
                 match color.slot {
@@ -460,6 +467,7 @@ impl Answers {
                 .cell_size
                 .or_else(|| self.outer.as_ref().and_then(|outer| outer.cell_size)),
             text_area: self.text_area,
+            cell_points: self.cell_points,
             foreground: self.foreground,
             background: self.background,
             color_scheme: self.color_scheme,
@@ -538,8 +546,11 @@ mod tests {
         let mut parser = tgk_protocol::parser::Parser::new();
         parser.advance(&batch, |_| tokens += 1);
         // Keyboard flags (query, push, query, pop), five graphics queries, seven modes, two
-        // sizes, two colors, version, color scheme, cursor position and DA1.
-        assert_eq!(tokens, 4 + 5 + PROBED_MODES.len() + 2 + 2 + 1 + 1 + 1 + 1);
+        // sizes, iTerm2's cell size, two colors, version, color scheme, cursor position and DA1.
+        assert_eq!(
+            tokens,
+            4 + 5 + PROBED_MODES.len() + 2 + 1 + 2 + 1 + 1 + 1 + 1
+        );
         assert_eq!(parser.stats().malformed, 0);
         assert!(batch.ends_with(b"\x1b[?996n\x1b[?6n\x1b[c"));
     }
@@ -761,6 +772,29 @@ mod tests {
                 .map(ToString::to_string)
                 .as_deref(),
             Some("kitty 0.51.1")
+        );
+    }
+
+    #[test]
+    fn iterm2_answers_in_points() {
+        // iTerm2 3.7.9 replies on a Retina display with 7×17-point cells.
+        let mut answers = Answers::default();
+        let mut pending = Vec::new();
+        let mut decoder = Decoder::new();
+        decoder.feed(
+            b"\x1b[6;17;7t\x1b]1337;ReportCellSize=17.0;7.0;2.0\x1b\\\
+              \x1bP>|iTerm2 3.7.9\x1b\\\x1b[?64;1;2;4;6;17;18;21;22;52c",
+            |event| answers.record(event, &mut pending),
+        );
+        assert!(pending.is_empty(), "{pending:?}");
+        assert_eq!(answers.cell_size, Some(CellSize::new(7, 17)));
+        assert_eq!(
+            answers.cell_points,
+            Some(CellPoints {
+                width: 700,
+                height: 1700,
+                scale: 200,
+            })
         );
     }
 

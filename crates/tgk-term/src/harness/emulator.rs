@@ -22,6 +22,9 @@ pub(super) struct Emulator {
     terminal: Scripted,
 }
 
+/// Device pixels per point assumed for profiles that report in points (2× Retina).
+const RETINA_SCALE: u32 = 2;
+
 /// How large a sequence a scripted terminal reads: any graphics command a test sends in one
 /// piece.
 const LIMITS: Limits = Limits {
@@ -233,9 +236,21 @@ impl Scripted {
         }
     }
 
+    /// Cell size as reported by the terminal (in points when `reports_points` is set).
+    fn reported_cell(&self) -> Option<CellSize> {
+        let scale = if self.profile.reports_points {
+            RETINA_SCALE
+        } else {
+            1
+        };
+        self.profile
+            .cell_size
+            .map(|cell| CellSize::new(cell.width_px / scale, cell.height_px / scale))
+    }
+
     fn window_report(&self, which: Option<u32>, replies: &mut Vec<u8>) {
         let grid = self.grid;
-        match (which, self.profile.cell_size) {
+        match (which, self.reported_cell()) {
             (Some(14), Some(cell)) => {
                 let area = grid.to_pixels(cell);
                 let _ = write!(replies, "\x1b[4;{};{}t", area.height, area.width);
@@ -261,6 +276,18 @@ impl Scripted {
     }
 
     fn osc(&self, osc: &Osc<'_>, replies: &mut Vec<u8>) {
+        if osc.data == b"1337;ReportCellSize"
+            && self.profile.reports_points
+            && let Some(cell) = self.reported_cell()
+        {
+            // iTerm2 format: height;width;scale (height and width in points).
+            let _ = write!(
+                replies,
+                "\x1b]1337;ReportCellSize={}.0;{}.0;{RETINA_SCALE}.0\x1b\\",
+                cell.height_px, cell.width_px
+            );
+            return;
+        }
         let color = match osc.data {
             b"10;?" => self.profile.foreground.map(|color| (10, color)),
             b"11;?" => self.profile.background.map(|color| (11, color)),
@@ -495,6 +522,18 @@ mod tests {
              \x1b[8;24;80t\x1b[?2026;2$y\x1b[?7;0$y\x1b]11;rgb:2828/2c2c/3434\x07"
         );
         assert_eq!(answers(Profile::no_graphics(), b"\x1b[>q\x1b[16t"), b"");
+        // iTerm2 3.7 answers CSI 14/16 t in points, while resize reports stay in device pixels.
+        let mut emulator = Emulator::new(Profile::iterm2(), GridSize::new(80, 24));
+        let mut replies = Vec::new();
+        emulator.output(
+            b"\x1b[16t\x1b[14t\x1b]1337;ReportCellSize\x1b\\\x1b[?2048h",
+            &mut replies,
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&replies),
+            "\x1b[6;17;7t\x1b[4;408;560t\x1b]1337;ReportCellSize=17.0;7.0;2.0\x1b\\\
+             \x1b[48;24;80;816;1120t"
+        );
     }
 
     #[test]

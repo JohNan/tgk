@@ -50,6 +50,8 @@ struct State {
     paste_limit: usize,
     alt_pending: bool,
     pixel_mouse: bool,
+    /// Device pixels per point (in hundredths) when pixel mouse reports use points.
+    mouse_point_scale: Option<u32>,
     cursor_reports: u32,
     extended_cursor_reports: bool,
     unrecognized: u64,
@@ -87,6 +89,7 @@ impl Decoder {
                 paste_limit: limit,
                 alt_pending: false,
                 pixel_mouse: false,
+                mouse_point_scale: None,
                 cursor_reports: 0,
                 extended_cursor_reports: true,
                 unrecognized: 0,
@@ -98,6 +101,18 @@ impl Decoder {
     /// Toggles interpreting SGR mouse coordinates as device pixels (mode 1016) instead of cells.
     pub fn set_pixel_mouse(&mut self, on: bool) {
         self.state.pixel_mouse = on;
+    }
+
+    /// Sets the display scale (device pixels per point, in hundredths) for terminals like iTerm2
+    /// that report SGR-Pixels mouse positions in one-based points. Pass `None` if the terminal
+    /// already reports device pixels; see [`Capabilities::mouse_point_scale`].
+    ///
+    /// While a scale is active, incoming iTerm2 cell-size reports update it automatically as the
+    /// window moves between displays.
+    ///
+    /// [`Capabilities::mouse_point_scale`]: crate::Capabilities::mouse_point_scale
+    pub fn set_mouse_point_scale(&mut self, scale: Option<u32>) {
+        self.state.mouse_point_scale = scale;
     }
 
     /// Expects `count` additional plain `CPR` replies (`CSI row ; col R`).
@@ -231,7 +246,15 @@ impl State {
                 letter_key(byte).map(|key| TermEvent::Key(KeyEvent::press(key, Modifiers::NONE)))
             }
             Token::Csi(csi) => self.csi(&csi),
-            other => Reply::parse(&other).map(reply_event),
+            other => {
+                let reply = Reply::parse(&other);
+                if let Some(Reply::CellPoints(points)) = &reply
+                    && let Some(scale) = &mut self.mouse_point_scale
+                {
+                    *scale = points.scale;
+                }
+                reply.map(reply_event)
+            }
         };
         if event.is_none() {
             self.unrecognized += 1;
@@ -320,6 +343,10 @@ impl State {
             }
         };
         let position = if self.pixel_mouse {
+            let (x, y) = match self.mouse_point_scale {
+                Some(scale) => (point_pixels(x, scale)?, point_pixels(y, scale)?),
+                None => (x, y),
+            };
             MousePosition::Pixel { x, y }
         } else {
             // Cells count from one.
@@ -391,6 +418,12 @@ fn reply_event(reply: Reply) -> TermEvent {
 
 fn saturate(value: u32) -> u16 {
     u16::try_from(value).unwrap_or(u16::MAX)
+}
+
+/// Converts a one-based `point` to a zero-based device pixel (`scale` is in hundredths).
+fn point_pixels(point: i32, scale: u32) -> Option<i32> {
+    let pixels = (i64::from(point) - 1).checked_mul(i64::from(scale))? / 100;
+    i32::try_from(pixels).ok()
 }
 
 /// A key from a character in the legacy encoding: an upper-case ASCII letter is Shift and the

@@ -411,6 +411,64 @@ fn mouse_reports_in_pixels() {
 }
 
 #[test]
+fn iterm2_mouse_points_become_device_pixels() {
+    // iTerm2 reports one-based points: two device pixels each on a Retina display.
+    let mut decoder = Decoder::new();
+    decoder.set_pixel_mouse(true);
+    decoder.set_mouse_point_scale(Some(200));
+    let mut events = Vec::new();
+    decoder.feed(b"\x1b[<0;1;1M\x1b[<0;11;21M", |event| events.push(event));
+    // After moving to a 1× display, a new cell-size report updates the scale to 1.
+    decoder.feed(
+        b"\x1b]1337;ReportCellSize=17;7;1\x1b\\\x1b[<0;11;21M",
+        |event| events.push(event),
+    );
+    let positions: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            TermEvent::Mouse(mouse) => Some(mouse.position),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        positions,
+        [
+            MousePosition::Pixel { x: 0, y: 0 },
+            MousePosition::Pixel { x: 20, y: 40 },
+            MousePosition::Pixel { x: 10, y: 20 },
+        ]
+    );
+    // The report itself still reaches the application.
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, TermEvent::Reply(Reply::CellPoints(_))))
+    );
+    // Terminals that report device pixels ignore cell-size reports.
+    let mut decoder = Decoder::new();
+    decoder.set_pixel_mouse(true);
+    let mut events = Vec::new();
+    decoder.feed(
+        b"\x1b]1337;ReportCellSize=17;7;2\x1b\\\x1b[<0;11;21M",
+        |event| events.push(event),
+    );
+    assert!(matches!(
+        events.last(),
+        Some(TermEvent::Mouse(MouseEvent {
+            position: MousePosition::Pixel { x: 11, y: 21 },
+            ..
+        }))
+    ));
+    // Out-of-range positions are dropped rather than wrapping.
+    let mut decoder = Decoder::new();
+    decoder.set_pixel_mouse(true);
+    decoder.set_mouse_point_scale(Some(u32::MAX));
+    let mut events = Vec::new();
+    decoder.feed(b"\x1b[<0;-2147483648;1M", |event| events.push(event));
+    assert!(events.is_empty(), "{events:?}");
+}
+
+#[test]
 fn malformed_mouse_reports_are_unrecognized() {
     for bytes in [
         &b"\x1b[<0;0;1M"[..],

@@ -340,6 +340,45 @@ fn window_and_cell_sizes() {
 }
 
 #[test]
+fn iterm2_cell_points() {
+    // iTerm2 3.7.9 on a Retina display with 7×17-point cells.
+    let retina = CellPoints {
+        width: 700,
+        height: 1700,
+        scale: 200,
+    };
+    assert_eq!(
+        reply(b"\x1b]1337;ReportCellSize=17.0;7.0;2.0\x1b\\"),
+        Some(Reply::CellPoints(retina))
+    );
+    assert_eq!(
+        reply(b"\x1b]1337;ReportCellSize=17;7;2\x07"),
+        Some(Reply::CellPoints(retina))
+    );
+    assert_eq!(
+        reply(b"\x1b]1337;ReportCellSize=16.5;7.83;1\x1b\\"),
+        Some(Reply::CellPoints(CellPoints {
+            width: 783,
+            height: 1650,
+            scale: 100,
+        }))
+    );
+    for bytes in [
+        &b"\x1b]1337;ReportCellSize=17;7\x1b\\"[..],
+        b"\x1b]1337;ReportCellSize=17;7;2;1\x1b\\",
+        b"\x1b]1337;ReportCellSize=17;7;0\x1b\\",
+        b"\x1b]1337;ReportCellSize=17.;7;2\x1b\\",
+        b"\x1b]1337;ReportCellSize=17;.5;2\x1b\\",
+        b"\x1b]1337;ReportCellSize=17;7.125;2\x1b\\",
+        b"\x1b]1337;ReportCellSize=17;-7;2\x1b\\",
+        b"\x1b]1337;ReportCellSize\x1b\\",
+        b"\x1b]1337;SetUserVar=17;7;2\x1b\\",
+    ] {
+        assert_eq!(reply(bytes), None, "{bytes:?}");
+    }
+}
+
+#[test]
 fn keyboard_flags() {
     assert_eq!(
         reply(b"\x1b[?31u"),

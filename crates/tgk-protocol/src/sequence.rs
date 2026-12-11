@@ -304,6 +304,12 @@ pub fn query_cell_pixels(out: &mut Vec<u8>) {
     out.extend_from_slice(b"\x1b[16t");
 }
 
+/// Queries iTerm2's cell size in points and display scale (`OSC 1337 ; ReportCellSize ST`).
+pub fn query_cell_points(out: &mut Vec<u8>) {
+    out.extend_from_slice(b"\x1b]1337;ReportCellSize");
+    st(out);
+}
+
 /// Queries the text-area dimensions in cells (`CSI 18 t`).
 pub fn query_text_area_cells(out: &mut Vec<u8>) {
     out.extend_from_slice(b"\x1b[18t");
@@ -512,6 +518,7 @@ mod tests {
         assert_eq!(golden(query_background), "⎋]11;?⎋\\");
         assert_eq!(golden(query_text_area_pixels), "⎋[14t");
         assert_eq!(golden(query_cell_pixels), "⎋[16t");
+        assert_eq!(golden(query_cell_points), "⎋]1337;ReportCellSize⎋\\");
         assert_eq!(golden(query_text_area_cells), "⎋[18t");
         assert_eq!(golden(query_version), "⎋[>q");
         assert_eq!(golden(query_device_attributes), "⎋[c");

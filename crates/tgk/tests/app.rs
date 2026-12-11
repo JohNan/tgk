@@ -748,13 +748,14 @@ impl Renderer for Recorder {
     }
 }
 
-#[test]
-fn interactive_surfaces_take_the_pointer_keys_and_pastes_in_their_own_pixels() {
-    let session = Harness::new(Profile::ghostty())
+/// Runs a 20 × 10 interactive surface at cell (2, 1) using `profile`, sends `sent` once ready,
+/// and returns the outcome, captured output, and lines logged by the surface and app. `sent` must
+/// end with Ctrl+Q.
+fn interact(profile: Profile, sent: &[u8]) -> (Outcome, String, Vec<String>) {
+    let session = Harness::new(profile)
         .run(|| {
             let mut app = App::open(Options::default()).expect("the app opens");
             let input = Arc::new(Mutex::new(Vec::new()));
-            // At cell (2, 1): pixels from (32, 34), 320 × 340 of them.
             let region = CellRect::new(CellPos::new(2, 1), GridSize::new(20, 10));
             let surface = app
                 .add_surface(
@@ -778,7 +779,7 @@ fn interactive_surfaces_take_the_pointer_keys_and_pastes_in_their_own_pixels() {
             };
             app.close().expect("closed");
             println!();
-            for line in input.lock().unwrap().iter() {
+            for line in input.lock().expect("nobody panics holding it").iter() {
                 println!("surface: {line}");
             }
             for line in &application {
@@ -788,21 +789,28 @@ fn interactive_surfaces_take_the_pointer_keys_and_pastes_in_their_own_pixels() {
         })
         .expect("the session starts");
     assert!(session.wait_for(READY.as_bytes(), TIMEOUT));
-    session
-        .send(
-            // Over the surface; a drag that leaves it on the right; the wheel; a key pressed and
-            // released; a paste; the pointer outside; Ctrl+Q.
-            b"\x1b[<35;40;40M\x1b[<0;40;40M\x1b[<32;400;40M\x1b[<0;400;40m\x1b[<65;40;40M\
-              \x1b[97u\x1b[97;1:3u\x1b[200~hi\x1b[201~\x1b[<35;5;5M\x1b[113;5u",
-        )
-        .expect("sent");
+    session.send(sent).expect("sent");
     let (outcome, output) = finish(session);
     assert!(outcome.status.success(), "{output}");
-    assert!(restored(&outcome));
-    let lines: Vec<&str> = output
+    assert!(output.ends_with("<Quit>"), "{output:?}");
+    let lines = output
         .lines()
         .filter(|line| line.starts_with("surface: ") || line.starts_with("application: "))
+        .map(str::to_owned)
         .collect();
+    (outcome, output, lines)
+}
+
+#[test]
+fn interactive_surfaces_take_the_pointer_keys_and_pastes_in_their_own_pixels() {
+    // The surface starts at pixel (32, 34) and is 320 × 340. Input: move over it, drag off its
+    // right edge, wheel, key press and release, paste, move outside, Ctrl+Q.
+    let (outcome, output, lines) = interact(
+        Profile::ghostty(),
+        b"\x1b[<35;40;40M\x1b[<0;40;40M\x1b[<32;400;40M\x1b[<0;400;40m\x1b[<65;40;40M\
+          \x1b[97u\x1b[97;1:3u\x1b[200~hi\x1b[201~\x1b[<35;5;5M\x1b[113;5u",
+    );
+    assert!(restored(&outcome));
     assert_eq!(
         lines,
         [
@@ -819,7 +827,6 @@ fn interactive_surfaces_take_the_pointer_keys_and_pastes_in_their_own_pixels() {
         ],
         "{output:?}"
     );
-    assert!(output.ends_with("<Quit>"), "{output:?}");
     // Mouse reports in pixels, pastes, the keyboard protocol and focus reports on the main
     // screen, all undone.
     for (entered, left) in [
@@ -836,6 +843,27 @@ fn interactive_surfaces_take_the_pointer_keys_and_pastes_in_their_own_pixels() {
             .unwrap_or_else(|| panic!("{entered:?} in {output:?}"));
         assert!(output[at..].contains(left), "{left:?}");
     }
+}
+
+#[test]
+fn in_iterm2_the_pointer_is_in_device_pixels() {
+    // Surface starts at pixel (28, 34) (14 × 34 cells). iTerm2 sends one-based points at 2×:
+    // (21, 21) maps to pixel (40, 40) inside the surface, and (3, 3) to (4, 4) outside.
+    let (_, output, lines) = interact(
+        Profile::iterm2(),
+        b"\x1b[<35;21;21M\x1b[<0;21;21M\x1b[<0;21;21m\x1b[<35;3;3M\x1b[113;5u",
+    );
+    assert_eq!(
+        lines,
+        [
+            "surface: Move 12,6 held 0 clicks 0",
+            "surface: Press(Left) 12,6 held 1 clicks 1",
+            "surface: Release(Left) 12,6 held 0 clicks 1",
+            "surface: Leave 12,6 held 0 clicks 0",
+            "application: MouseEvent { kind: Move(None), modifiers: Modifiers(0), position: Pixel { x: 4, y: 4 } }",
+        ],
+        "{output:?}"
+    );
 }
 
 #[test]
@@ -1414,6 +1442,44 @@ fn fullscreen_surfaces_follow_in_band_resizes() {
         output.ends_with("<Quit><grid Some(GridSize { cols: 100, rows: 30 })><size 1600×986>"),
         "{output:?}"
     );
+}
+
+#[test]
+fn in_iterm2_surfaces_are_sized_in_device_pixels() {
+    // iTerm2 3.7 reports its 14×34 px cells as 7×17 pt in CSI 16 t.
+    let session = Harness::new(Profile::iterm2())
+        .run(|| {
+            let mut app = App::open(Options::default()).expect("the app opens");
+            let surface = app
+                .add_surface(
+                    DisplayMode::Fullscreen { chrome_rows: 1 },
+                    SurfaceOptions::default(),
+                    None,
+                )
+                .expect("a surface");
+            let size = app.surface_size(surface).expect("its size");
+            ready();
+            let deadline = Instant::now() + TIMEOUT;
+            while app.surface_size(surface) == Some(size) && Instant::now() < deadline {
+                let _ = app.next(Some(Instant::now() + Duration::from_millis(20)));
+            }
+            let resized = app.surface_size(surface).expect("its size");
+            let ratio = app.device_pixel_ratio();
+            app.close().expect("closed");
+            print!("<size {size}><resized {resized}><ratio {ratio}>");
+        })
+        .expect("the session starts");
+    assert!(session.wait_for(READY.as_bytes(), TIMEOUT));
+    session.resize(100, 30).expect("resized");
+    let (outcome, output) = finish(session);
+    assert!(outcome.status.success(), "{output}");
+    // 80×23 cells (1 chrome row) at 14×34 px, then 100×29 cells after resize.
+    assert!(
+        output.ends_with("<size 1120×782><resized 1400×986><ratio 2>"),
+        "{output:?}"
+    );
+    // Resize reports already include pixel dimensions, so only the initial probe sends CSI 16 t.
+    assert_eq!(output.matches("\x1b[16t").count(), 1, "{output:?}");
 }
 
 #[test]
