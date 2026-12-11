@@ -26,7 +26,7 @@ tgk is tested and supported on:
 - [cmux](https://cmux.com)
 - [Herdr](https://herdr.dev)
 
-tgk also works over SSH, inside tmux, and in any terminal that supports the [Terminal Graphics Protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/).
+tgk also works over SSH, inside tmux, and in any terminal that supports the [Terminal Graphics Protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/). See [terminal compatibility notes](docs/compatibility.md).
 
 ## Installing `tg`
 
@@ -210,6 +210,7 @@ cargo xtask ci
 
 ## More documentation
 
+- [Terminal compatibility](docs/compatibility.md): tested terminals, versions, feature support, and performance
 - [Troubleshooting](docs/troubleshooting.md): common fixes for tmux, Ghostty, kitty, SSH, and colors
 - [Building the Ladybird host & runtime](docs/building-the-host.md): deep dive into host builds, Linux containers, and updating Ladybird
 - [Security](SECURITY.md): reporting vulnerabilities and verifying release downloads
