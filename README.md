@@ -130,7 +130,14 @@ Want to render your own visualizations, dashboards, or interactive web UIs insid
 - Kitty graphics encoding, shared-memory / file / inline transports, and adaptive frame pacing
 - Full keyboard, mouse, paste, and focus routing
 - A text layer for drawing crisp terminal text over graphics, synced with each frame
-- Pluggable renderers: draw your own RGBA pixels via `PixelSource`, render web content via `tgk::ladybird`, or implement the `Renderer` trait directly
+- Pluggable renderers: render web content with `tgk::ladybird`, draw on the GPU with `tgk-wgpu`, push your own RGBA pixels, or implement `Renderer` directly
+
+There are two recommended ways to draw:
+
+- **Web content with Ladybird:** `tgk::ladybird` runs a browser engine in a separate process for web pages, charts, WebGL, and SVG. Build your UI with the web stack you already know.
+- **GPU rendering with wgpu:** `tgk-wgpu` hands you a [wgpu](https://wgpu.rs) texture each frame, much like rendering to a window, and tgk displays it in the terminal. See [Rendering with wgpu](docs/wgpu.md).
+
+Other renderers (CPU rasterizers or other GPU APIs) can push pixels the same way; the wgpu guide walks through the pattern.
 
 Here's a minimal example that draws an image inline in the scrollback:
 
@@ -151,13 +158,15 @@ fn main() -> Result<(), tgk::AppError> {
 }
 ```
 
-Explore the bundled examples to see live pixel animation and embedded web views in action:
+Explore the bundled examples to see live pixel animation, GPU rendering, and embedded web views in action:
 
 ```sh
-cargo run -p tgk --example picture       # render a custom image inline
-cargo run -p tgk --example live_pixels   # animate pixels full-screen from a background thread
-cargo run -p tgk --example embedded_web  # embed a live web page using Unicode placeholders
-cargo doc -p tgk --open                  # browse the full Rust API docs
+cargo run -p tgk --example picture          # render a custom image inline
+cargo run -p tgk --example live_pixels      # animate pixels full-screen from a background thread
+cargo run -p tgk-wgpu --example hello_gpu   # animate a wgpu shader with terminal text on top
+cargo run -p tgk-wgpu --example mandelbrot  # render a Mandelbrot set with wgpu into scrollback
+cargo run -p tgk --example embedded_web     # embed a live web page using Unicode placeholders
+cargo doc -p tgk --open                     # browse the full Rust API docs
 ```
 
 ## How it works
@@ -211,6 +220,7 @@ cargo xtask ci
 
 ## More documentation
 
+- [Rendering with wgpu](docs/wgpu.md): draw terminal surfaces on the GPU and layer text over them
 - [Terminal compatibility](docs/compatibility.md): tested terminals, versions, feature support, and performance
 - [Troubleshooting](docs/troubleshooting.md): common fixes for tmux, Ghostty, kitty, SSH, and colors
 - [Building the Ladybird host & runtime](docs/building-the-host.md): deep dive into host builds, Linux containers, and updating Ladybird

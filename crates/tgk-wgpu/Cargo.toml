@@ -1,0 +1,15 @@
+[package]
+name = "tgk-wgpu"
+description = "wgpu renderer for tgk: draw on the GPU and present frames in the terminal"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+tgk = { workspace = true, default-features = false }
+wgpu.workspace = true
+
+[lints]
+workspace = true

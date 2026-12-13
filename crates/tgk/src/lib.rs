@@ -16,8 +16,9 @@
 //!
 //! Surfaces without an attached renderer accept frames via [`App::present`]: call
 //! [`App::request_redraw`] and draw on each [`Event::Redraw`] so rendering stays paced to the
-//! terminal. Use [`App::text`] to draw styled terminal text over full-screen surfaces via
-//! [`TextLayer`]; text updates ship in the same synchronized update as the frame.
+//! terminal. The `tgk-wgpu` crate renders these surfaces with wgpu. Use [`App::text`] to draw
+//! styled terminal text over full-screen surfaces via [`TextLayer`]; text updates ship in the
+//! same synchronized update as the frame.
 //!
 //! ```no_run
 //! use tgk::{
@@ -40,6 +41,8 @@
 //! - `picture` — renders an image into scrollback
 //! - `live_pixels` — animates custom pixels full-screen from a background thread (`cargo run -p tgk --example live_pixels`)
 //! - `embedded_web` — embeds a live web page inside terminal text output
+//! - `hello_gpu` and `mandelbrot` (in `tgk-wgpu`): animate a full-screen wgpu shader with text on
+//!   top, or render inline into scrollback
 
 // Only the shared-memory mapping module (`shm`) is allowed to use `unsafe`.
 #![deny(unsafe_code)]

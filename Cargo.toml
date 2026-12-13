@@ -32,6 +32,14 @@ tgk-core = { path = "crates/tgk-core" }
 tgk-ladybird = { path = "crates/tgk-ladybird" }
 tgk-protocol = { path = "crates/tgk-protocol" }
 tgk-term = { path = "crates/tgk-term" }
+# Native backends only: Metal on macOS, Vulkan and OpenGL ES on Linux.
+wgpu = { version = "31.0.1", default-features = false, features = [
+    "std",
+    "wgsl",
+    "metal",
+    "vulkan",
+    "gles",
+] }
 divan = { version = "0.1.21", default-features = false }
 
 # Every workspace crate opts into these via `[lints] workspace = true`.
