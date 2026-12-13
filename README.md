@@ -129,6 +129,7 @@ Want to render your own visualizations, dashboards, or interactive web UIs insid
 - Terminal ownership, capability probing, raw mode, and guaranteed cleanup on exit
 - Kitty graphics encoding, shared-memory / file / inline transports, and adaptive frame pacing
 - Full keyboard, mouse, paste, and focus routing
+- A text layer for drawing crisp terminal text over graphics, synced with each frame
 - Pluggable renderers: draw your own RGBA pixels via `PixelSource`, render web content via `tgk::ladybird`, or implement the `Renderer` trait directly
 
 Here's a minimal example that draws an image inline in the scrollback:

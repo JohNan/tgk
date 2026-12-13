@@ -16,8 +16,8 @@ use tgk::{
     Activity, AlphaMode, App, CellPos, CellRect, Choice, ColorCorrection, ColorScheme, Command,
     Dialog, DialogKind, DisplayMode, Event, EventSink, Exit, Fit, FrameBuffer, FrameHandle,
     GridSize, ImageFile, InputEvent, KeyChord, Menu, MenuItem, Options, PixelFormat, PixelPoint,
-    PixelRect, PixelSize, PixelSource, PointerShape, Renderer, RendererError, RendererEvent,
-    Shortcuts, Step, SurfaceOptions, Toolbar, Transport, Viewport,
+    PixelRect, PixelSize, PixelSource, PointerShape, Renderer, RendererError, RendererEvent, Rgba8,
+    Shortcuts, Step, SurfaceOptions, TextStyle, Toolbar, Transport, Viewport,
 };
 
 use self::common::{Inflating, assert_clean, checkpoints, run_until};
@@ -371,6 +371,248 @@ fn the_status_row_shows_unless_the_hud_covers_it() {
     let hud = output.find("\x1b[24;1H\x1b[0;7m ").expect("the HUD");
     let last = output.rfind(&status).expect("the status row again");
     assert!(first < hud && hud < last, "{output:?}");
+}
+
+#[test]
+fn the_text_layer_changes_with_the_frame_it_waits_for() {
+    let session = Harness::new(Profile::ghostty())
+        .run(|| {
+            let mut app = App::open(Options::default()).expect("the app opens");
+            let surface = app
+                .add_surface(
+                    DisplayMode::Fullscreen { chrome_rows: 0 },
+                    SurfaceOptions::default(),
+                    None,
+                )
+                .expect("a surface");
+            let size = app.surface_size(surface).expect("its size");
+            app.present(surface, solid(size, 10)).expect("presented");
+            app.request_redraw(surface).expect("asked");
+            assert!(run_until_redraw(&mut app, Instant::now() + TIMEOUT));
+            // The first frame was just presented, so the second waits for the next pacing slot.
+            // Text updated before `present` should wait and ship with that second frame.
+            let style = TextStyle::new().fg(Rgba8::opaque(1, 2, 3)).bold().italic();
+            assert_eq!(app.text().print(2, 1, "Hello", style), 5);
+            app.present(surface, solid(size, 20)).expect("presented");
+            run_until(&mut app, Instant::now() + Duration::from_millis(100));
+            app.close().expect("closed");
+        })
+        .expect("the session starts");
+    let (outcome, output) = finish(session);
+    assert!(outcome.status.success(), "{output}");
+    let text = output
+        .find("\x1b[2;3H\x1b[0;1;3;38;2;1;2;3mHello")
+        .expect("the text");
+    let begin = output[..text]
+        .rfind("\x1b[?2026h")
+        .expect("an update begins");
+    let end = text + output[text..].find("\x1b[?2026l").expect("and ends");
+    assert!(
+        output[begin..end].contains("\x1b_Ga=T"),
+        "the second frame is in the same synchronized update: {output:?}"
+    );
+    assert!(
+        output[..begin].contains("\x1b_Ga=T"),
+        "after the first frame: {output:?}"
+    );
+}
+
+#[test]
+fn redraws_come_once_each_frame_has_been_presented() {
+    let session = Harness::new(Profile::ghostty())
+        .run(|| {
+            let mut app = App::open(Options::default()).expect("the app opens");
+            let surface = app
+                .add_surface(
+                    DisplayMode::Fullscreen { chrome_rows: 0 },
+                    SurfaceOptions::default(),
+                    None,
+                )
+                .expect("a surface");
+            let size = app.surface_size(surface).expect("its size");
+            let mut sent = Vec::new();
+            for blue in [10, 20, 30, 40] {
+                app.request_redraw(surface).expect("asked");
+                // Duplicate requests coalesce into a single redraw event.
+                app.request_redraw(surface).expect("asked again");
+                loop {
+                    match app.next(Some(Instant::now() + TIMEOUT)).expect("runs") {
+                        Step::Event(Event::Redraw(id)) if id == surface => break,
+                        Step::Event(_) => {}
+                        step => panic!("no redraw: {step:?}"),
+                    }
+                }
+                sent.push(app.metrics(surface).expect("metrics").sent());
+                app.present(surface, solid(size, blue)).expect("presented");
+            }
+            let extra = run_until_redraw(&mut app, Instant::now() + Duration::from_millis(100));
+            app.close().expect("closed");
+            print!("<sent {sent:?}><extra {extra}>");
+        })
+        .expect("the session starts");
+    let (outcome, output) = finish(session);
+    assert!(outcome.status.success(), "{output}");
+    assert!(
+        output.ends_with("<sent [0, 1, 2, 3]><extra false>"),
+        "{output:?}"
+    );
+}
+
+#[test]
+fn redraws_without_frames_come_at_the_frame_rate() {
+    let session = Harness::new(Profile::ghostty())
+        .run(|| {
+            let mut app = App::open(Options::default().max_fps(20.0)).expect("the app opens");
+            let surface = app
+                .add_surface(
+                    DisplayMode::Fullscreen { chrome_rows: 0 },
+                    SurfaceOptions::default(),
+                    None,
+                )
+                .expect("a surface");
+            // Keep requesting redraws without presenting for 500 ms: at 20 fps, that should
+            // produce roughly 10 redraws instead of spinning.
+            let deadline = Instant::now() + Duration::from_millis(500);
+            let mut redraws = 0;
+            app.request_redraw(surface).expect("asked");
+            while run_until_redraw(&mut app, deadline) {
+                redraws += 1;
+                app.request_redraw(surface).expect("asked again");
+            }
+            app.close().expect("closed");
+            print!("<redraws {redraws}>");
+        })
+        .expect("the session starts");
+    let (outcome, output) = finish(session);
+    assert!(outcome.status.success(), "{output}");
+    let redraws: u32 = output
+        .rsplit_once("<redraws ")
+        .and_then(|(_, rest)| rest.strip_suffix('>'))
+        .and_then(|count| count.parse().ok())
+        .expect("a count");
+    assert!((8..=12).contains(&redraws), "{redraws} redraws: {output:?}");
+}
+
+#[test]
+fn surfaces_without_a_renderer_are_redrawn_at_their_new_size() {
+    let session = Harness::new(Profile::ghostty())
+        .run(|| {
+            let mut app = App::open(Options::default()).expect("the app opens");
+            let surface = app
+                .add_surface(
+                    DisplayMode::Fullscreen { chrome_rows: 0 },
+                    SurfaceOptions::default(),
+                    None,
+                )
+                .expect("a surface");
+            let size = app.surface_size(surface).expect("its size");
+            app.present(surface, solid(size, 1)).expect("presented");
+            assert!(app.flush(Duration::from_secs(5)).expect("flushed"));
+            ready();
+            // No explicit request_redraw: resizing the surface should trigger one.
+            assert!(run_until_redraw(&mut app, Instant::now() + TIMEOUT));
+            let resized = app.surface_size(surface).expect("its size");
+            app.close().expect("closed");
+            print!("<redrawn at {resized}>");
+        })
+        .expect("the session starts");
+    assert!(session.wait_for(READY.as_bytes(), TIMEOUT));
+    session.resize(60, 20).expect("resized");
+    let (outcome, output) = finish(session);
+    assert!(outcome.status.success(), "{output}");
+    // 60 columns of 16 pixels, 20 rows of 34.
+    assert!(output.ends_with("<redrawn at 960×680>"), "{output:?}");
+}
+
+#[test]
+fn resizes_redraw_only_the_apps_own_surfaces() {
+    let session = Harness::new(Profile::ghostty())
+        .run(|| {
+            let mut app = App::open(Options::default()).expect("the app opens");
+            app.set_toolbar(Some(&Toolbar::default()))
+                .expect("a toolbar");
+            let surface = app
+                .add_surface(
+                    DisplayMode::Fullscreen { chrome_rows: 0 },
+                    SurfaceOptions::default(),
+                    None,
+                )
+                .expect("a surface");
+            let size = app.surface_size(surface).expect("its size");
+            app.present(surface, solid(size, 1)).expect("presented");
+            assert!(app.flush(Duration::from_secs(5)).expect("flushed"));
+            ready();
+            // Resizing updates tgk's internal toolbar surface too, which shouldn't emit a redraw.
+            let (mut ours, mut others) = (0, 0);
+            let mut until = Instant::now() + TIMEOUT;
+            loop {
+                match app.next(Some(until)).expect("runs") {
+                    Step::Event(Event::Redraw(id)) if id == surface => {
+                        ours += 1;
+                        until = until.min(Instant::now() + Duration::from_millis(200));
+                    }
+                    Step::Event(Event::Redraw(_)) => others += 1,
+                    Step::Timeout | Step::Exit(_) => break,
+                    _ => {}
+                }
+            }
+            app.close().expect("closed");
+            print!("<redraws {ours} {others}>");
+        })
+        .expect("the session starts");
+    assert!(session.wait_for(READY.as_bytes(), TIMEOUT));
+    session.resize(60, 20).expect("resized");
+    let (outcome, output) = finish(session);
+    assert!(outcome.status.success(), "{output}");
+    assert!(output.ends_with("<redraws 1 0>"), "{output:?}");
+}
+
+/// Runs `app` until `deadline` and returns whether an [`Event::Redraw`] arrived.
+fn run_until_redraw(app: &mut App, deadline: Instant) -> bool {
+    loop {
+        match app.next(Some(deadline)).expect("runs") {
+            Step::Event(Event::Redraw(_)) => return true,
+            Step::Event(_) => {}
+            _ => return false,
+        }
+    }
+}
+
+#[test]
+fn surfaces_without_a_renderer_choose_their_pointer_shape() {
+    let session = Harness::new(Profile::ghostty())
+        .run(|| {
+            let mut app = App::open(Options::default()).expect("the app opens");
+            let surface = app
+                .add_surface(
+                    DisplayMode::Fullscreen { chrome_rows: 0 },
+                    SurfaceOptions::default().interactive(true),
+                    None,
+                )
+                .expect("a surface");
+            app.set_pointer_shape(surface, PointerShape::Pointer)
+                .expect("a shape");
+            ready();
+            let mut moves = 0;
+            let exit = loop {
+                match app.next(Some(Instant::now() + TIMEOUT)).expect("runs") {
+                    Step::Exit(exit) => break exit,
+                    Step::Event(Event::Input(_, InputEvent::Pointer(_))) => moves += 1,
+                    _ => {}
+                }
+            };
+            app.close().expect("closed");
+            print!("<{exit:?}><moves {moves}>");
+        })
+        .expect("the session starts");
+    assert!(session.wait_for(READY.as_bytes(), TIMEOUT));
+    session
+        .send(b"\x1b[<35;100;100M\x1b[113;5u")
+        .expect("moved, then quit");
+    let (outcome, output) = finish(session);
+    assert!(outcome.status.success(), "{output}");
+    assert!(output.ends_with("<Quit><moves 1>"), "{output:?}");
+    assert!(output.contains("\x1b]22;pointer\x1b\\"), "{output:?}");
 }
 
 /// Returns the CPU time consumed by this process.

@@ -14,6 +14,11 @@
 //! [`PixelSource`] for custom pixels or `ladybird` for web pages) inline, full-screen, in a
 //! cell region, or embedded in text output. Drive the session with [`App::next`].
 //!
+//! Surfaces without an attached renderer accept frames via [`App::present`]: call
+//! [`App::request_redraw`] and draw on each [`Event::Redraw`] so rendering stays paced to the
+//! terminal. Use [`App::text`] to draw styled terminal text over full-screen surfaces via
+//! [`TextLayer`]; text updates ship in the same synchronized update as the frame.
+//!
 //! ```no_run
 //! use tgk::{
 //!     AlphaMode, App, Fit, FrameBuffer, FrameHandle, Options, PixelFormat, PixelRect, PixelSize,
@@ -67,8 +72,8 @@ mod transport;
 
 pub use crate::app::{
     App, AppError, Clicks, ColorCorrection, DisplayMode, DynamicResolution, Event, Exit, KeyChord,
-    Keyboard, Options, RendererId, Shortcuts, Step, SurfaceId, SurfaceOptions, Toolbar,
-    ToolbarAction, frame_time,
+    Keyboard, Options, RendererId, Shortcuts, Step, SurfaceId, SurfaceOptions, TextLayer,
+    TextStyle, Toolbar, ToolbarAction, frame_time,
 };
 pub use crate::ids::TGK_IDS;
 pub use crate::image::{Cells, Fit, ImageError, ImageFile, fit};
@@ -91,6 +96,7 @@ pub use tgk_ladybird as ladybird;
 /// Kitty graphics protocol commands, replies, Unicode placeholders, and escape-sequence tokenizer
 /// (re-exported `tgk-protocol`).
 pub use tgk_protocol as protocol;
+pub use tgk_protocol::sequence::TextAttributes;
 /// Terminal session management, raw mode, input parsing, capability probing, and buffered output
 /// (re-exported `tgk-term`).
 pub use tgk_term as term;

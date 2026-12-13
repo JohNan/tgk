@@ -9,7 +9,7 @@ use std::ops::Range;
 
 use tgk_core::{Key, KeyEvent, KeyKind, KeypadKey, Modifiers};
 
-use super::cells::{self, Layer, Style};
+use super::cells::{self, Layer, TextStyle};
 
 /// Outcome of handling a key event in [`LineEditor`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,9 +45,9 @@ pub(crate) struct View {
 /// Cell styles used when drawing a [`LineEditor`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Looks {
-    pub(crate) text: Style,
-    pub(crate) cursor: Style,
-    pub(crate) selection: Style,
+    pub(crate) text: TextStyle,
+    pub(crate) cursor: TextStyle,
+    pub(crate) selection: TextStyle,
 }
 
 /// Single-line text buffer with cursor, optional selection, and horizontal scroll state.
@@ -803,12 +803,9 @@ mod tests {
 
     #[test]
     fn the_line_is_drawn_with_its_cursor_or_its_selection() {
-        let cursor = Style {
-            reverse: true,
-            ..Style::default()
-        };
+        let cursor = TextStyle::new().reverse();
         let looks = Looks {
-            text: Style::default(),
+            text: TextStyle::default(),
             cursor,
             selection: cursor,
         };
@@ -828,7 +825,7 @@ mod tests {
         assert_eq!(shown(&layer), "fghij ");
         assert_eq!(
             layer.cell(0, 0).map(|cell| cell.style),
-            Some(Style::default())
+            Some(TextStyle::default())
         );
         assert_eq!(layer.cell(5, 0).map(|cell| cell.style), Some(cursor));
         let mut layer = Layer::new(GridSize::new(6, 1));

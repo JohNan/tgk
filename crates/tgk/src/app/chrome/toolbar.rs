@@ -12,7 +12,7 @@ use tgk_core::{
 };
 use tgk_term::{Modifiers, MouseEvent, MouseKind};
 
-use super::cells::{self, Layer, Style};
+use super::cells::{self, Layer, TextStyle};
 use super::editor::{Edit, LineEditor, Looks, Marks};
 use super::paint::{self, Canvas, Known, Point, Rect, point};
 use super::{Answer, Palette, ToolbarColors};
@@ -377,22 +377,13 @@ impl ToolbarState {
         let room = text.end - text.start;
         let colors = &palette.toolbar;
         let fill = field_fill(colors, hovered);
-        let on = |style: Style, bg: Rgba8| {
-            if opaque {
-                Style {
-                    bg: Some(bg),
-                    ..style
-                }
-            } else {
-                style
-            }
-        };
+        let on = |style: TextStyle, bg: Rgba8| if opaque { style.bg(bg) } else { style };
         if let Some(editor) = self.editor.as_mut() {
             if opaque {
                 let looks = Looks {
                     text: on(colors.text, fill),
-                    cursor: Style::colors(fill, colors.caret),
-                    selection: Style::colors(colors.caret, colors.selection),
+                    cursor: TextStyle::colors(fill, colors.caret),
+                    selection: TextStyle::colors(colors.caret, colors.selection),
                 };
                 editor.draw(layer, text.start, 0, room, looks);
             } else {
@@ -402,7 +393,7 @@ impl ToolbarState {
             return;
         }
         if opaque {
-            layer.fill(text.start, 0, room, ' ', on(Style::default(), fill));
+            layer.fill(text.start, 0, room, ' ', on(TextStyle::default(), fill));
         }
         let address = &self.toolbar.address;
         // Highlight the whole address if it has no URL host component.
@@ -1100,13 +1091,13 @@ mod tests {
         // Focused mode renders selection and cursor using cell styles.
         state.focus();
         let layer = composed(&mut state);
-        let selected = Style::colors(colors.caret, colors.selection);
+        let selected = TextStyle::colors(colors.caret, colors.selection);
         assert_eq!(style(&layer, 7), Some(selected));
         state.key(&KeyEvent::press(Key::Home, Modifiers::NONE));
         let layer = composed(&mut state);
         assert_eq!(
             style(&layer, 7),
-            Some(Style::colors(colors.field, colors.caret))
+            Some(TextStyle::colors(colors.field, colors.caret))
         );
         assert_eq!(fill(&layer, 8), Some(colors.field));
     }

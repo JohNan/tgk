@@ -2,36 +2,104 @@
 
 use tgk_core::{CellPos, CellRect, GridSize, Rgba8};
 use tgk_protocol::placeholder;
-use tgk_protocol::sequence;
+use tgk_protocol::sequence::{self, TextAttributes};
 
-/// Visual styling for a single terminal cell.
+/// Colors and text attributes for terminal cells in a [`TextLayer`](crate::TextLayer).
+///
+/// By default, cells use the terminal's foreground and background colors with no attributes.
+/// Customize styles by chaining builder methods:
+///
+/// ```
+/// use tgk::{Rgba8, TextStyle};
+///
+/// let heading = TextStyle::new().fg(Rgba8::opaque(0xf3, 0xf5, 0xf8)).bold();
+/// let done = TextStyle::new().dim().strikethrough();
+/// # let _ = (heading, done);
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub(crate) struct Style {
-    /// Foreground color, or `None` for the terminal default.
-    pub(crate) fg: Option<Rgba8>,
-    /// Background color, or `None` for the terminal default. An explicit background covers
-    /// graphics surfaces placed beneath cell backgrounds.
-    pub(crate) bg: Option<Rgba8>,
-    pub(crate) bold: bool,
-    /// Swap foreground and background (used by the HUD bar).
-    pub(crate) reverse: bool,
+pub struct TextStyle {
+    /// Foreground color, or `None` for the terminal's default.
+    pub fg: Option<Rgba8>,
+    /// Background color, or `None` for the terminal's default.
+    ///
+    /// Graphics surfaces placed behind text show through cells with the default background; an
+    /// explicit background covers them.
+    pub bg: Option<Rgba8>,
+    /// Text attributes such as bold, dim, italic, and underline.
+    pub attributes: TextAttributes,
 }
 
-impl Style {
-    /// Creates a style with explicit foreground and background colors.
-    pub(crate) const fn colors(fg: Rgba8, bg: Rgba8) -> Self {
+impl TextStyle {
+    /// Returns the terminal's default style (no explicit colors or attributes).
+    #[must_use]
+    pub const fn new() -> Self {
         Self {
-            fg: Some(fg),
-            bg: Some(bg),
-            bold: false,
-            reverse: false,
+            fg: None,
+            bg: None,
+            attributes: TextAttributes::NONE,
         }
     }
 
-    /// Returns a bold copy of this style.
-    pub(crate) const fn bold(mut self) -> Self {
-        self.bold = true;
+    /// Creates a style with explicit foreground and background colors.
+    pub(crate) const fn colors(fg: Rgba8, bg: Rgba8) -> Self {
+        Self::new().fg(fg).bg(bg)
+    }
+
+    /// Sets the foreground color.
+    #[must_use]
+    pub const fn fg(mut self, color: Rgba8) -> Self {
+        self.fg = Some(color);
         self
+    }
+
+    /// Sets the background color, covering any graphics surface beneath the text.
+    #[must_use]
+    pub const fn bg(mut self, color: Rgba8) -> Self {
+        self.bg = Some(color);
+        self
+    }
+
+    /// Adds `attributes` to this style.
+    #[must_use]
+    pub const fn with(mut self, attributes: TextAttributes) -> Self {
+        self.attributes = self.attributes.union(attributes);
+        self
+    }
+
+    /// Makes the text bold.
+    #[must_use]
+    pub const fn bold(self) -> Self {
+        self.with(TextAttributes::BOLD)
+    }
+
+    /// Makes the text faint.
+    #[must_use]
+    pub const fn dim(self) -> Self {
+        self.with(TextAttributes::DIM)
+    }
+
+    /// Makes the text italic.
+    #[must_use]
+    pub const fn italic(self) -> Self {
+        self.with(TextAttributes::ITALIC)
+    }
+
+    /// Underlines the text.
+    #[must_use]
+    pub const fn underline(self) -> Self {
+        self.with(TextAttributes::UNDERLINE)
+    }
+
+    /// Crosses out the text.
+    #[must_use]
+    pub const fn strikethrough(self) -> Self {
+        self.with(TextAttributes::STRIKETHROUGH)
+    }
+
+    /// Swaps the foreground and background colors.
+    #[must_use]
+    pub const fn reverse(self) -> Self {
+        self.with(TextAttributes::REVERSE)
     }
 }
 
@@ -40,7 +108,7 @@ impl Style {
 pub(crate) struct Cell {
     /// Character to display, or [`WIDE_TAIL`] for the trailing cell of a double-width character.
     pub(crate) ch: char,
-    pub(crate) style: Style,
+    pub(crate) style: TextStyle,
 }
 
 /// Sentinel stored in the second cell of a double-width character.
@@ -49,12 +117,7 @@ const WIDE_TAIL: char = '\0';
 /// Default unstyled space cell used to erase previously drawn chrome.
 const BLANK: Cell = Cell {
     ch: ' ',
-    style: Style {
-        fg: None,
-        bg: None,
-        bold: false,
-        reverse: false,
-    },
+    style: TextStyle::new(),
 };
 
 /// A 2D grid of optional chrome cells.
@@ -162,16 +225,42 @@ impl Layer {
     }
 
     /// Fills `cols` cells starting at `(col, row)` with `ch` in `style`.
-    pub(crate) fn fill(&mut self, col: u16, row: u16, cols: u16, ch: char, style: Style) {
+    pub(crate) fn fill(&mut self, col: u16, row: u16, cols: u16, ch: char, style: TextStyle) {
         for col in col..col.saturating_add(cols) {
             self.set(col, row, Cell { ch, style });
+        }
+    }
+
+    /// Copies all cells from `other`, which must have the same grid size.
+    pub(crate) fn copy_from(&mut self, other: &Self) {
+        debug_assert_eq!(self.size, other.size);
+        self.cells.copy_from_slice(&other.cells);
+    }
+
+    /// Clears `cols` cells starting at `(col, row)`, splitting wide characters at either edge.
+    pub(crate) fn erase(&mut self, col: u16, row: u16, cols: u16) {
+        let end = col.saturating_add(cols).min(self.size.cols);
+        if col >= end {
+            return;
+        }
+        self.split(col, row);
+        self.split(end - 1, row);
+        for col in col..end {
+            self.set_raw(col, row, None);
         }
     }
 
     /// Writes `text` starting at `(col, row)` within `cols` cells and returns the number of cells
     /// written. Control characters render as `?`, and a wide character that would cross the right
     /// boundary renders as a space.
-    pub(crate) fn text(&mut self, col: u16, row: u16, cols: u16, text: &str, style: Style) -> u16 {
+    pub(crate) fn text(
+        &mut self,
+        col: u16,
+        row: u16,
+        cols: u16,
+        text: &str,
+        style: TextStyle,
+    ) -> u16 {
         let mut used = 0;
         for ch in text.chars() {
             let (ch, width) = match width(ch) {
@@ -205,6 +294,127 @@ impl Layer {
             used += width;
         }
         used
+    }
+}
+
+/// Styled text grid drawn over and around graphics surfaces.
+///
+/// Obtain the layer from [`App::text`](crate::App::text). Cells start empty and transparent,
+/// letting graphics surfaces behind text (fullscreen surfaces by default) show through. Setting
+/// an explicit background color covers the surface beneath those cells.
+///
+/// Updates are diffed and flushed on the next [`App::next`](crate::App::next) call. When a
+/// surface has a pending frame, text changes ship in the same synchronized update as that frame
+/// so text and pixels stay in sync. Built-in UI chrome (status row, dialogs, and menus) draws on
+/// top of this layer.
+///
+/// ```no_run
+/// use tgk::{App, Options, Rgba8, TextStyle};
+///
+/// let mut app = App::open(Options::default())?;
+/// let title = TextStyle::new().fg(Rgba8::opaque(0x53, 0xa0, 0xff)).bold();
+/// app.text().print(2, 1, "Hello from tgk", title);
+/// # Ok::<(), tgk::AppError>(())
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextLayer {
+    cells: Layer,
+    /// Set when cells change; cleared when chrome recomposes.
+    changed: bool,
+}
+
+impl TextLayer {
+    pub(crate) fn new(size: GridSize) -> Self {
+        Self {
+            cells: Layer::new(size),
+            changed: false,
+        }
+    }
+
+    pub(crate) fn cells(&self) -> &Layer {
+        &self.cells
+    }
+
+    /// Returns whether cells changed since the last call and clears the flag.
+    pub(crate) fn take_changed(&mut self) -> bool {
+        std::mem::take(&mut self.changed)
+    }
+
+    pub(crate) fn is_changed(&self) -> bool {
+        self.changed
+    }
+
+    pub(crate) fn resize(&mut self, size: GridSize) {
+        if size != self.cells.size() {
+            self.cells.resize(size);
+            self.changed = true;
+        }
+    }
+
+    /// Returns the layer dimensions (matching the terminal grid).
+    #[must_use]
+    pub fn size(&self) -> GridSize {
+        self.cells.size()
+    }
+
+    /// Clears every cell in the layer.
+    pub fn clear(&mut self) {
+        self.cells.clear();
+        self.changed = true;
+    }
+
+    /// Writes `text` in `style` starting at `(col, row)`, clipping at the end of the row, and
+    /// returns the number of columns written.
+    ///
+    /// Wide characters (such as CJK and emoji) occupy two columns; control characters render as
+    /// `?`.
+    pub fn print(&mut self, col: u16, row: u16, text: &str, style: TextStyle) -> u16 {
+        let cols = self.size().cols.saturating_sub(col);
+        self.print_within(col, row, cols, text, style)
+    }
+
+    /// Writes `text` like [`TextLayer::print`], clipping to at most `cols` columns.
+    pub fn print_within(
+        &mut self,
+        col: u16,
+        row: u16,
+        cols: u16,
+        text: &str,
+        style: TextStyle,
+    ) -> u16 {
+        self.changed = true;
+        self.cells.text(col, row, cols, text, style)
+    }
+
+    /// Fills `rect` with `ch` in `style`. Pass `' '` with a background color to paint an opaque
+    /// block over the surface beneath.
+    pub fn fill(&mut self, rect: CellRect, ch: char, style: TextStyle) {
+        let end = rect.row.saturating_add(rect.rows);
+        for row in rect.row..end {
+            self.cells.fill(rect.col, row, rect.cols, ch, style);
+        }
+        self.changed = true;
+    }
+
+    /// Clears the cells in `rect` so whatever is beneath them shows through again.
+    pub fn erase(&mut self, rect: CellRect) {
+        let end = rect.row.saturating_add(rect.rows);
+        for row in rect.row..end {
+            self.cells.erase(rect.col, row, rect.cols);
+        }
+        self.changed = true;
+    }
+
+    /// Returns the display width of `text` in terminal columns.
+    #[must_use]
+    pub fn width_of(text: &str) -> u16 {
+        u16::try_from(text_width(text)).unwrap_or(u16::MAX)
+    }
+
+    /// Truncates `text` to at most `cols` columns, ending with `…` if shortened.
+    #[must_use]
+    pub fn truncate(text: &str, cols: u16) -> String {
+        truncate(text, usize::from(cols))
     }
 }
 
@@ -288,7 +498,7 @@ pub(crate) fn update(
 ) -> bool {
     debug_assert_eq!(shown.size, next.size);
     let start = out.len();
-    let mut pen: Option<Style> = None;
+    let mut pen: Option<TextStyle> = None;
     let cols = next.size.cols;
     for row in 0..next.size.rows {
         let mut col = 0;
@@ -436,15 +646,9 @@ fn target(shown: &Layer, next: &Layer, col: u16, row: u16) -> Option<Cell> {
 }
 
 /// Emits SGR escape sequences for `style`.
-fn write_style(style: Style, out: &mut Vec<u8>) {
+fn write_style(style: TextStyle, out: &mut Vec<u8>) {
     let rgb = |Rgba8 { r, g, b, .. }: Rgba8| [r, g, b];
-    sequence::set_rendition(
-        out,
-        style.bold,
-        style.reverse,
-        style.fg.map(rgb),
-        style.bg.map(rgb),
-    );
+    sequence::set_rendition(out, style.attributes, style.fg.map(rgb), style.bg.map(rgb));
 }
 
 #[cfg(test)]
@@ -466,7 +670,7 @@ mod tests {
         let size = GridSize::new(10, 3);
         let mut shown = Layer::new(size);
         let mut next = Layer::new(size);
-        let style = Style::default();
+        let style = TextStyle::default();
         assert_eq!(next.text(2, 1, 8, "hello", style), 5);
         assert_eq!(written(&mut shown, &next), "⎋[2;3H⎋[0mhello⎋[0m");
         assert_eq!(shown, next);
@@ -499,7 +703,7 @@ mod tests {
         let size = GridSize::new(10, 3);
         let mut shown = Layer::new(size);
         let mut next = Layer::new(size);
-        let style = Style::colors(Rgba8::WHITE, Rgba8::BLACK);
+        let style = TextStyle::colors(Rgba8::WHITE, Rgba8::BLACK);
         next.text(1, 1, 8, "dialog!!", style);
         written(&mut shown, &next);
         // Surface with placeholders covering cols 3..7 on rows 1..3.
@@ -521,7 +725,7 @@ mod tests {
         let size = GridSize::new(310, 2);
         let mut shown = Layer::new(size);
         let mut next = Layer::new(size);
-        let style = Style::colors(Rgba8::WHITE, Rgba8::BLACK);
+        let style = TextStyle::colors(Rgba8::WHITE, Rgba8::BLACK);
         next.text(300, 0, 5, "hello", style);
         next.text(290, 1, 8, "menuitem", style);
         next.text(298, 1, 5, "close", style);
@@ -548,7 +752,7 @@ mod tests {
         let beneath = surface(1, 0, 8, 2);
         let mut shown = Layer::new(size);
         let mut next = Layer::new(size);
-        let style = Style::colors(Rgba8::WHITE, Rgba8::BLACK);
+        let style = TextStyle::colors(Rgba8::WHITE, Rgba8::BLACK);
         next.text(3, 1, 3, "abc", style);
         next.text(7, 0, 3, "xyz", style);
         // Placeholders after the row-1 overlay restart at column 6; row 0 extends past the surface.
@@ -580,7 +784,7 @@ mod tests {
         let beneath = surface(0, 0, 310, 1);
         let mut shown = Layer::new(size);
         let mut next = Layer::new(size);
-        let style = Style::colors(Rgba8::WHITE, Rgba8::BLACK);
+        let style = TextStyle::colors(Rgba8::WHITE, Rgba8::BLACK);
         next.text(300, 0, 5, "hello", style);
         assert_eq!(
             written_over(&mut shown, &next, &beneath),
@@ -599,9 +803,9 @@ mod tests {
         let size = GridSize::new(6, 1);
         let mut shown = Layer::new(size);
         let mut next = Layer::new(size);
-        let red = Style::colors(Rgba8::opaque(255, 0, 0), Rgba8::opaque(1, 2, 3)).bold();
+        let red = TextStyle::colors(Rgba8::opaque(255, 0, 0), Rgba8::opaque(1, 2, 3)).bold();
         next.text(0, 0, 3, "ab", red);
-        next.text(2, 0, 3, "cd", Style::default());
+        next.text(2, 0, 3, "cd", TextStyle::default());
         assert_eq!(
             written(&mut shown, &next),
             "⎋[1;1H⎋[0;1;38;2;255;0;0;48;2;1;2;3mab⎋[0mcd⎋[0m"
@@ -614,13 +818,13 @@ mod tests {
         let mut shown = Layer::new(size);
         let mut next = Layer::new(size);
         // Second wide char would straddle the 4-cell limit, so it becomes a space.
-        assert_eq!(next.text(0, 0, 4, "a日本", Style::default()), 4);
+        assert_eq!(next.text(0, 0, 4, "a日本", TextStyle::default()), 4);
         assert_eq!(next.cell(1, 0).map(|cell| cell.ch), Some('日'));
         assert_eq!(next.cell(2, 0).map(|cell| cell.ch), Some(WIDE_TAIL));
         assert_eq!(written(&mut shown, &next), "⎋[1;1H⎋[0ma日 ⎋[0m");
         // Changing only the tail cell still rewrites the full wide character.
         let mut changed = next.clone();
-        let other = Style::colors(Rgba8::BLACK, Rgba8::WHITE);
+        let other = TextStyle::colors(Rgba8::BLACK, Rgba8::WHITE);
         changed.set_raw(
             2,
             0,
@@ -633,16 +837,16 @@ mod tests {
         assert_eq!(shown, changed);
         // Overwriting one half of a wide character replaces the other half with a space.
         let mut split = next.clone();
-        split.text(2, 0, 1, "x", Style::default());
+        split.text(2, 0, 1, "x", TextStyle::default());
         assert_eq!(split.cell(1, 0).map(|cell| cell.ch), Some(' '));
         assert_eq!(written(&mut shown, &split), "⎋[1;2H⎋[0m x⎋[0m");
         let mut layer = Layer::new(size);
-        assert_eq!(layer.text(0, 0, 3, "ab日", Style::default()), 3);
+        assert_eq!(layer.text(0, 0, 3, "ab日", TextStyle::default()), 3);
         assert_eq!(layer.cell(2, 0).map(|cell| cell.ch), Some(' '));
         // Wide characters also cannot straddle the right edge of the grid.
         let mut layer = Layer::new(size);
-        assert_eq!(layer.text(0, 0, 5, "a日本", Style::default()), 5);
-        assert_eq!(layer.text(4, 0, 2, "日", Style::default()), 1);
+        assert_eq!(layer.text(0, 0, 5, "a日本", TextStyle::default()), 5);
+        assert_eq!(layer.text(4, 0, 2, "日", TextStyle::default()), 1);
         assert_eq!(layer.cell(4, 0).map(|cell| cell.ch), Some(' '));
         assert_eq!(
             layer.cell(3, 0).map(|cell| cell.ch),
@@ -656,7 +860,7 @@ mod tests {
         let size = GridSize::new(4, 1);
         let mut shown = Layer::new(size);
         let mut next = Layer::new(size);
-        next.text(1, 0, 3, "日", Style::default());
+        next.text(1, 0, 3, "日", TextStyle::default());
         written(&mut shown, &next);
         next.clear();
         assert_eq!(written(&mut shown, &next), "⎋[1;2H⎋[0m  ⎋[0m");
@@ -673,14 +877,66 @@ mod tests {
         assert_eq!(width('😀'), 2);
         assert_eq!(width('—'), 1);
         let mut layer = Layer::new(GridSize::new(4, 1));
-        assert_eq!(layer.text(0, 0, 4, "a\tb\u{301}", Style::default()), 3);
+        assert_eq!(layer.text(0, 0, 4, "a\tb\u{301}", TextStyle::default()), 3);
         assert_eq!(layer.cell(1, 0).map(|cell| cell.ch), Some('?'));
+    }
+
+    #[test]
+    fn the_text_layer_prints_fills_and_erases_within_its_grid() {
+        let mut text = TextLayer::new(GridSize::new(8, 2));
+        assert!(!text.is_changed());
+        let style = TextStyle::new().fg(Rgba8::WHITE).bold().italic();
+        assert_eq!(
+            text.print(5, 0, "hello", style),
+            3,
+            "cut at the end of the row"
+        );
+        assert!(text.take_changed() && !text.take_changed());
+        assert_eq!(text.cells().row_text(0), "     hel");
+        // The second wide character doesn't fit in three columns, so it renders as a space.
+        assert_eq!(text.print_within(0, 1, 3, "日本語", style), 3);
+        assert_eq!(text.cells().row_text(1), "日\0");
+        text.fill(
+            CellRect::new(CellPos::new(4, 1), GridSize::new(9, 1)),
+            '·',
+            style,
+        );
+        assert_eq!(text.cells().row_text(1), "日\0  ····");
+        // Erasing one half of a wide character clears it and replaces the other half with a space.
+        text.erase(CellRect::new(CellPos::new(1, 1), GridSize::new(4, 1)));
+        assert_eq!(text.cells().row_text(1), "     ···");
+        assert_eq!(text.cells().cell(1, 1), None);
+        assert_eq!(text.cells().cell(0, 1).map(|cell| cell.ch), Some(' '));
+        assert_eq!(TextLayer::width_of("日本 ok"), 7);
+        assert_eq!(TextLayer::truncate("日本 ok", 4), "日…");
+        text.clear();
+        assert!(text.take_changed());
+        assert_eq!(text.cells().row_text(0), "");
+        text.resize(GridSize::new(8, 2));
+        assert!(!text.is_changed(), "the same size");
+        text.resize(GridSize::new(4, 4));
+        assert_eq!(text.size(), GridSize::new(4, 4));
+        assert!(text.is_changed());
+    }
+
+    #[test]
+    fn styles_combine_their_attributes() {
+        let style = TextStyle::new()
+            .dim()
+            .underline()
+            .strikethrough()
+            .reverse()
+            .bg(Rgba8::BLACK);
+        let mut out = Vec::new();
+        write_style(style, &mut out);
+        assert_eq!(out, b"\x1b[0;2;4;7;9;48;2;0;0;0m");
+        assert_eq!(TextStyle::new(), TextStyle::default());
     }
 
     #[test]
     fn resizing_keeps_the_cells_still_inside() {
         let mut layer = Layer::new(GridSize::new(4, 2));
-        layer.text(0, 1, 4, "abcd", Style::default());
+        layer.text(0, 1, 4, "abcd", TextStyle::default());
         layer.resize(GridSize::new(2, 3));
         assert_eq!(layer.size(), GridSize::new(2, 3));
         assert_eq!(layer.cell(1, 1).map(|cell| cell.ch), Some('b'));

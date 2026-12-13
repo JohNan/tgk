@@ -30,7 +30,7 @@ use tgk_term::{
 };
 
 use self::chrome::{Answer, Chrome, Palette, Pointer, Spot};
-pub use self::chrome::{Toolbar, ToolbarAction};
+pub use self::chrome::{TextLayer, TextStyle, Toolbar, ToolbarAction};
 use self::hud::{Hud, Status};
 pub use self::options::{
     ColorCorrection, DynamicResolution, KeyChord, Keyboard, Options, Shortcuts,
@@ -72,6 +72,10 @@ const TOOLBAR_Z: i32 = BACKGROUNDS - 1;
 
 /// Reserved internal surface ID for the toolbar bitmap (never exposed to callers).
 const TOOLBAR: SurfaceId = SurfaceId(0);
+
+/// Maximum time chrome and text-layer updates wait for a frame submitted after them, so a frame
+/// held up by the terminal cannot stall them.
+const CHROME_WAIT: Duration = Duration::from_millis(50);
 
 /// Internal events funneled from background threads into the main [`App`] event loop.
 #[derive(Debug)]
@@ -128,6 +132,9 @@ pub enum Event {
     /// Input routed to an interactive surface that has no attached [`Renderer`] (whose frames are
     /// submitted manually via [`App::present`]). Coordinates are in surface device pixels.
     Input(SurfaceId, InputEvent),
+    /// The surface is ready for its next frame (after [`App::request_redraw`] or a resize). Render
+    /// and submit the frame via [`App::present`].
+    Redraw(SurfaceId),
     /// The terminal window gained (`true`) or lost (`false`) focus.
     Focus(bool),
     /// The terminal grid was resized and surfaces have been laid out to match.
@@ -651,6 +658,9 @@ impl App {
             renderer_generation: 0,
             selections_asked: 0,
             named: None,
+            redraw: false,
+            last_redraw: None,
+            carries_chrome: None,
         }
     }
 
@@ -1001,7 +1011,66 @@ impl App {
     ///
     /// Returns [`AppError::NoSurface`] if no surface exists with `id`.
     pub fn present(&mut self, id: SurfaceId, frame: FrameHandle) -> Result<(), AppError> {
-        self.surface_mut(id)?.presenter.submit(frame);
+        self.surface_mut(id)?;
+        self.submit_frame(id, frame);
+        Ok(())
+    }
+
+    /// Submits `frame` to surface `id` and tags it to carry any pending chrome or text-layer
+    /// updates so cells and pixels land in the same synchronized update.
+    fn submit_frame(&mut self, id: SurfaceId, frame: FrameHandle) {
+        let stale = self.chrome.is_stale();
+        if let Ok(surface) = self.surface_mut(id) {
+            surface.presenter.submit(frame);
+            if stale {
+                surface.carries_chrome.get_or_insert_with(Instant::now);
+            }
+        }
+    }
+
+    /// Requests an [`Event::Redraw`] once surface `id` is ready for another frame.
+    ///
+    /// The event fires as soon as the surface has no frame waiting to present (immediately if
+    /// idle, or once the last submitted frame finishes presenting), capped at [`Options::max_fps`]
+    /// even if you skip presenting a frame. Drawing in response to [`Event::Redraw`] paces
+    /// animation to the terminal's frame rate without rendering frames that would be dropped.
+    /// Repeated calls before the event fires are coalesced, and no redraws fire while the terminal
+    /// window is hidden. Surfaces without a [`Renderer`] also receive an [`Event::Redraw`]
+    /// automatically when resized.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::NoSurface`] if no surface exists with `id`.
+    pub fn request_redraw(&mut self, id: SurfaceId) -> Result<(), AppError> {
+        self.surface_mut(id)?.redraw = true;
+        Ok(())
+    }
+
+    /// Returns the application's [`TextLayer`] for drawing styled terminal text over graphics
+    /// surfaces.
+    pub fn text(&mut self) -> &mut TextLayer {
+        self.chrome.text_mut()
+    }
+
+    /// Sets the mouse pointer shape shown over interactive surface `id` (for example,
+    /// [`PointerShape::Pointer`] over a clickable area).
+    ///
+    /// Intended for surfaces without an attached [`Renderer`]; a renderer's own
+    /// [`RendererEvent::PointerShape`] events take precedence.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::NoSurface`] if no surface exists with `id`.
+    pub fn set_pointer_shape(
+        &mut self,
+        id: SurfaceId,
+        shape: PointerShape,
+    ) -> Result<(), AppError> {
+        let surface = self.surface_mut(id)?;
+        if surface.pointer_shape != shape {
+            surface.pointer_shape = shape;
+            self.update_pointer_shape();
+        }
         Ok(())
     }
 
@@ -1088,6 +1157,17 @@ impl App {
         let mut text = Vec::new();
         writer.write_rows(b"\r\n", &mut text);
         String::from_utf8(text).ok()
+    }
+
+    /// Returns the cell rectangle covered by surface `id` on the terminal grid.
+    ///
+    /// Pixel `(0, 0)` of the surface aligns with the top-left corner of `(rect.col, rect.row)`.
+    /// Given a cell's pixel size from [`App::cell_size`], cell `(col, row)` starts at
+    /// `((col - rect.col) × width, (row - rect.row) × height)` within the surface.
+    #[must_use]
+    pub fn surface_cells(&self, id: SurfaceId) -> Option<CellRect> {
+        self.surface(id)
+            .map(|surface| surface.presenter.geometry().rect())
     }
 
     /// Returns the current size of surface `id` in device pixels.
@@ -1266,9 +1346,8 @@ impl App {
         }
         if let Some(cell) = self.cell
             && let Some(picture) = self.chrome.paint_toolbar(cell)
-            && let Ok(surface) = self.surface_mut(TOOLBAR)
         {
-            surface.presenter.submit(FrameHandle::owned(picture));
+            self.submit_frame(TOOLBAR, FrameHandle::owned(picture));
         }
         Ok(())
     }
@@ -1357,6 +1436,7 @@ impl App {
             }
             self.on_deadlines(now);
             self.pump(now)?;
+            self.offer_redraws(now);
             if !self.events.is_empty() || self.exit.is_some() {
                 continue;
             }
@@ -1447,6 +1527,8 @@ impl App {
             .flatten()
             .chain(visible.then(|| self.hud.next_draw()).flatten())
             .chain(visible.then(|| self.chrome.next_deadline()).flatten())
+            .chain(visible.then(|| self.chrome_wait(now)).flatten())
+            .chain(visible.then(|| self.next_redraw(now)).flatten())
             .chain(self.copying.map(|(_, until)| until))
             .chain(self.cursor_queries.iter().filter_map(|query| match query {
                 CursorQuery::Anchor(until) => Some(*until),
@@ -1473,10 +1555,10 @@ impl App {
             return Ok(());
         }
         self.update_chrome(now)?;
-        // Bundle chrome cell updates with the first due surface frame inside one synchronized
-        // update. Wait briefly if the toolbar bitmap has a paced frame about to present so the
-        // text and bitmap change atomically.
-        let mut chrome = self.chrome.is_stale() && !self.toolbar_waits(now);
+        // Bundle chrome cell updates with the first due surface frame in one synchronized update.
+        // Updates made before a frame was submitted wait briefly for that frame so text and pixels
+        // land together.
+        let mut chrome = self.chrome.is_stale() && self.chrome_wait(now).is_none();
         for index in 0..self.surfaces.len() {
             if !self.placed(&self.surfaces[index]) {
                 continue;
@@ -1504,6 +1586,7 @@ impl App {
             let surface = &mut self.surfaces[index];
             let started = Instant::now();
             let sent = surface.presenter.present(&mut batch, now)?;
+            surface.carries_chrome = None;
             if chrome {
                 chrome = false;
                 if synchronized {
@@ -1551,16 +1634,62 @@ impl App {
         Ok(())
     }
 
-    /// Returns `true` when the toolbar bitmap has a pending update waiting only for frame pacing.
-    fn toolbar_waits(&self, now: Instant) -> bool {
-        self.surface(TOOLBAR).is_some_and(|surface| {
-            !surface.ended
-                && surface.presenter.has_work()
-                && surface
-                    .presenter
-                    .next_present(now)
-                    .is_some_and(|at| at > now)
-        })
+    /// Returns the deadline for chrome updates waiting on a pending frame (at most [`CHROME_WAIT`]
+    /// after submission), so cells and pixels land in one synchronized update.
+    fn chrome_wait(&self, now: Instant) -> Option<Instant> {
+        self.surfaces
+            .iter()
+            .filter(|surface| {
+                !surface.ended
+                    && self.placed(surface)
+                    && surface.presenter.has_pending()
+                    && surface
+                        .presenter
+                        .next_present(now)
+                        .is_none_or(|at| at > now)
+            })
+            .filter_map(|surface| surface.carries_chrome)
+            .map(|since| since + CHROME_WAIT)
+            .filter(|&until| until > now)
+            .min()
+    }
+
+    /// Minimum interval between [`Event::Redraw`] events for a surface, preventing a busy loop
+    /// when an app skips presenting frames.
+    fn redraw_interval(&self) -> Duration {
+        // Shave 2 ms off so presented-frame pacing sets the actual rhythm.
+        Duration::try_from_secs_f64(1.0 / self.options.max_fps)
+            .unwrap_or(Duration::ZERO)
+            .saturating_sub(Duration::from_millis(2))
+    }
+
+    /// Returns the earliest time a paced [`Event::Redraw`] will become due.
+    fn next_redraw(&self, now: Instant) -> Option<Instant> {
+        let interval = self.redraw_interval();
+        self.surfaces
+            .iter()
+            .filter(|surface| surface.redraw && !surface.ended && !surface.presenter.has_pending())
+            .filter_map(|surface| surface.last_redraw.map(|last| last + interval))
+            .filter(|&due| due > now)
+            .min()
+    }
+
+    /// Queues [`Event::Redraw`] for each surface ready for another frame.
+    fn offer_redraws(&mut self, now: Instant) {
+        if !self.window.visible {
+            return;
+        }
+        let interval = self.redraw_interval();
+        for surface in &mut self.surfaces {
+            let paced = surface
+                .last_redraw
+                .is_none_or(|last| now >= last + interval);
+            if surface.redraw && !surface.ended && !surface.presenter.has_pending() && paced {
+                surface.redraw = false;
+                surface.last_redraw = Some(now);
+                self.events.push_back(Event::Redraw(surface.id));
+            }
+        }
     }
 
     fn batch(&mut self) -> Batch {
@@ -2021,14 +2150,12 @@ impl App {
             RendererEvent::Frame(frame) => {
                 if let Ok(surface) = self.surface_mut(id) {
                     surface.metrics.frame_received();
-                    surface.presenter.submit(frame);
                 }
+                self.submit_frame(id, frame);
             }
             RendererEvent::PointerShape(shape) => {
-                if let Ok(surface) = self.surface_mut(id) {
-                    surface.pointer_shape = shape;
-                }
-                self.update_pointer_shape();
+                // Ignore events for surfaces that have already been removed.
+                let _ = self.set_pointer_shape(id, shape);
             }
             RendererEvent::Tooltip(tooltip) => self.chrome.set_tooltip(tooltip),
             RendererEvent::Link(link) => self.chrome.set_link(link),
@@ -2264,13 +2391,18 @@ impl App {
             surface
                 .presenter
                 .resize(geometry, &mut self.ids, &mut batch);
-            if let Some(renderer) = surface.renderer.as_mut()
-                && let Err(error) = renderer.set_viewport(viewport)
-            {
-                warn!(
-                    "{}: renderer failed to resize viewport: {error}",
-                    surface.id
-                );
+            match surface.renderer.as_mut() {
+                Some(renderer) => {
+                    if let Err(error) = renderer.set_viewport(viewport) {
+                        warn!(
+                            "{}: renderer failed to resize viewport: {error}",
+                            surface.id
+                        );
+                    }
+                }
+                // No attached renderer: ask the app to redraw at the new size.
+                None if surface.id != TOOLBAR => surface.redraw = true,
+                None => {}
             }
             moved.push(index);
         }

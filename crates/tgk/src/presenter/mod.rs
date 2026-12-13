@@ -469,6 +469,11 @@ impl Presenter {
         self.pending = Some(frame);
     }
 
+    /// Whether a submitted frame is waiting to present.
+    pub(crate) fn has_pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
     /// Whether there is something to present, now or later: a new frame, a redraw of what the
     /// terminal lost, or the refinement of a downscaled picture.
     pub(crate) fn has_work(&self) -> bool {

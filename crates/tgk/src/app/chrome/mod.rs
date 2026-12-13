@@ -1,11 +1,11 @@
-//! Terminal UI chrome drawn around and over graphics surfaces: the status row (status text,
-//! notices, link targets, tooltips, and HUD), line-editing prompts, the top toolbar and floating
-//! status bubbles, modal dialogs, and popup menus.
+//! Terminal UI chrome drawn around and over graphics surfaces: the application's text layer, the
+//! status row (status text, notices, link targets, tooltips, and HUD), line-editing prompts, the
+//! top toolbar and floating status bubbles, modal dialogs, and popup menus.
 //!
-//! Chrome widgets draw into a cell [`Layer`] whenever state changes, and only changed cells are
-//! written to the terminal. Dialogs, menus, and bubbles use explicit background colors so they
-//! cover underlying graphics surfaces; the toolbar rasterizes its buttons and address pill as an
-//! image placed behind row 0's text cells.
+//! Chrome widgets compose on top of the application's [`TextLayer`] in a cell [`Layer`] whenever
+//! state changes, and only changed cells are written to the terminal. Dialogs, menus, and bubbles
+//! use explicit background colors so they cover underlying graphics surfaces; the toolbar
+//! rasterizes its buttons and address pill as an image placed behind row 0's text cells.
 
 mod cells;
 mod dialog;
@@ -24,7 +24,8 @@ use tgk_core::{
 use tgk_protocol::placeholder;
 use tgk_term::MouseEvent;
 
-use self::cells::{Layer, Style};
+use self::cells::Layer;
+pub use self::cells::{TextLayer, TextStyle};
 use self::dialog::{DialogBox, DialogKey};
 use self::editor::{Edit, LineEditor, Looks};
 use self::menu::{MenuBox, Outcome};
@@ -39,17 +40,17 @@ pub(crate) const NOTICE_TIME: Duration = Duration::from_secs(4);
 /// Chrome color palette derived from the terminal's foreground and background colors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Palette {
-    pub(crate) panel: Style,
-    pub(crate) border: Style,
-    pub(crate) muted: Style,
-    pub(crate) highlight: Style,
-    pub(crate) button: Style,
-    pub(crate) field: Style,
-    pub(crate) cursor: Style,
-    status: Style,
-    hint: Style,
-    hud: Style,
-    bubble: Style,
+    pub(crate) panel: TextStyle,
+    pub(crate) border: TextStyle,
+    pub(crate) muted: TextStyle,
+    pub(crate) highlight: TextStyle,
+    pub(crate) button: TextStyle,
+    pub(crate) field: TextStyle,
+    pub(crate) cursor: TextStyle,
+    status: TextStyle,
+    hint: TextStyle,
+    hud: TextStyle,
+    bubble: TextStyle,
     pub(crate) toolbar: ToolbarColors,
 }
 
@@ -67,9 +68,9 @@ pub(crate) struct ToolbarColors {
     pub(crate) icon_disabled: Rgba8,
     pub(crate) hover: Rgba8,
     pub(crate) pressed: Rgba8,
-    pub(crate) text: Style,
-    pub(crate) muted: Style,
-    pub(crate) title: Style,
+    pub(crate) text: TextStyle,
+    pub(crate) muted: TextStyle,
+    pub(crate) title: TextStyle,
 }
 
 impl Palette {
@@ -88,23 +89,17 @@ impl Palette {
         };
         let panel = mix(12);
         Self {
-            panel: Style::colors(fg, panel),
-            border: Style::colors(mix(45), panel),
-            muted: Style::colors(mix(55), panel),
-            highlight: Style::colors(bg, mix(85)),
-            button: Style::colors(fg, mix(25)),
-            field: Style::colors(fg, mix(22)),
-            cursor: Style::colors(mix(22), fg),
-            status: Style::default(),
-            hint: Style {
-                fg: Some(mix(60)),
-                ..Style::default()
-            },
-            hud: Style {
-                reverse: true,
-                ..Style::default()
-            },
-            bubble: Style::colors(fg, mix(16)),
+            panel: TextStyle::colors(fg, panel),
+            border: TextStyle::colors(mix(45), panel),
+            muted: TextStyle::colors(mix(55), panel),
+            highlight: TextStyle::colors(bg, mix(85)),
+            button: TextStyle::colors(fg, mix(25)),
+            field: TextStyle::colors(fg, mix(22)),
+            cursor: TextStyle::colors(mix(22), fg),
+            status: TextStyle::new(),
+            hint: TextStyle::new().fg(mix(60)),
+            hud: TextStyle::new().reverse(),
+            bubble: TextStyle::colors(fg, mix(16)),
             toolbar: ToolbarColors {
                 background: bg,
                 field: mix(10),
@@ -117,15 +112,9 @@ impl Palette {
                 icon_disabled: mix(28),
                 hover: mix(12),
                 pressed: mix(20),
-                text: Style::default(),
-                muted: Style {
-                    fg: Some(mix(55)),
-                    ..Style::default()
-                },
-                title: Style {
-                    fg: Some(mix(45)),
-                    ..Style::default()
-                },
+                text: TextStyle::new(),
+                muted: TextStyle::new().fg(mix(55)),
+                title: TextStyle::new().fg(mix(45)),
             },
         }
     }
@@ -172,6 +161,8 @@ struct Prompt {
 pub(crate) struct Chrome {
     shown: Layer,
     next: Layer,
+    /// Application text layer composited beneath chrome widgets.
+    text: TextLayer,
     /// Set when chrome state changes and `next` needs recomposition.
     stale: bool,
     palette: Palette,
@@ -205,6 +196,7 @@ impl Chrome {
         Self {
             shown: Layer::new(grid),
             next: Layer::new(grid),
+            text: TextLayer::new(grid),
             stale: true,
             palette,
             status_row: None,
@@ -233,6 +225,7 @@ impl Chrome {
     pub(crate) fn resize(&mut self, grid: GridSize) -> Option<Answer> {
         self.shown.resize(grid);
         self.next = Layer::new(grid);
+        self.text.resize(grid);
         self.stale = true;
         self.menu.take().map(|menu| Answer::Menu(menu.owner, None))
     }
@@ -587,23 +580,29 @@ impl Chrome {
         }
     }
 
-    /// Returns `true` if chrome state changed since the last flush.
+    /// Returns the application's text layer.
+    pub(crate) fn text_mut(&mut self) -> &mut TextLayer {
+        &mut self.text
+    }
+
+    /// Returns `true` if chrome widgets or the application's text layer changed since the last
+    /// flush.
     pub(crate) fn is_stale(&self) -> bool {
-        self.stale
+        self.stale || self.text.is_changed()
     }
 
     /// Recomposes if dirty and emits minimal ANSI updates into `out`. Returns `true` if anything
     /// was written.
     pub(crate) fn write(&mut self, out: &mut Vec<u8>) -> bool {
-        if self.stale {
+        let text = self.text.take_changed();
+        if std::mem::take(&mut self.stale) || text {
             self.compose();
-            self.stale = false;
         }
         cells::update(&mut self.shown, &self.next, &self.beneath, out)
     }
 
     fn compose(&mut self) {
-        self.next.clear();
+        self.next.copy_from(self.text.cells());
         let grid = self.next.size();
         let top = if self.toolbar_shown {
             self.toolbar_rows().min(grid.rows)
@@ -690,7 +689,7 @@ impl Chrome {
     }
 
     /// Draws a padded single-line bubble aligned to `side` on `row`.
-    fn bubble(&mut self, text: &str, row: u16, side: Side, max_cols: u16, style: Style) {
+    fn bubble(&mut self, text: &str, row: u16, side: Side, max_cols: u16, style: TextStyle) {
         let grid = self.next.size();
         if row >= grid.rows {
             return;
@@ -1134,6 +1133,24 @@ mod tests {
             Answer::Nothing,
             "nothing open"
         );
+    }
+
+    #[test]
+    fn the_applications_text_lies_beneath_the_status_row() {
+        let mut chrome = chrome();
+        chrome.set_status_row(Some(9));
+        chrome.write(&mut Vec::new());
+        assert!(!chrome.is_stale());
+        let style = TextStyle::new().bold();
+        chrome.text_mut().print(0, 8, "above the status row", style);
+        chrome.text_mut().print(0, 9, "under the status row", style);
+        assert!(chrome.is_stale());
+        let written = screen(&mut chrome);
+        assert!(written.contains("⎋[0;1mabove the status row"), "{written}");
+        assert!(!written.contains("under"), "{written}");
+        assert!(!chrome.is_stale());
+        chrome.text_mut().clear();
+        assert!(screen(&mut chrome).starts_with("⎋[9;1H⎋[0m     "));
     }
 
     #[test]

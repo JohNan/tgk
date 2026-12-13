@@ -101,6 +101,16 @@ impl SurfaceOptions {
         self
     }
 
+    /// Places the surface beneath terminal text and cell backgrounds (the default for fullscreen
+    /// surfaces).
+    ///
+    /// [`TextLayer`](crate::TextLayer) text renders on top, and cells with an explicit background
+    /// color cover the surface.
+    #[must_use]
+    pub fn behind_text(self) -> Self {
+        self.z_index(super::BACKGROUNDS - 1)
+    }
+
     /// Enables or disables mouse and keyboard input routing for this surface.
     #[must_use]
     pub fn interactive(mut self, interactive: bool) -> Self {
@@ -126,6 +136,13 @@ pub(crate) struct Surface {
     pub(crate) selections_asked: u32,
     /// Image ID currently referenced by placeholder text printed over this surface's cells.
     pub(crate) named: Option<tgk_protocol::kitty::ImageId>,
+    /// Whether an [`Event::Redraw`](super::Event::Redraw) is pending for this surface.
+    pub(crate) redraw: bool,
+    /// When the last [`Event::Redraw`](super::Event::Redraw) was queued.
+    pub(crate) last_redraw: Option<std::time::Instant>,
+    /// When the pending frame was submitted, if earlier chrome and text-layer updates are waiting
+    /// to land with it (for at most `CHROME_WAIT`).
+    pub(crate) carries_chrome: Option<std::time::Instant>,
 }
 
 impl Surface {
@@ -163,6 +180,9 @@ impl fmt::Debug for Surface {
             .field("pointer_shape", &self.pointer_shape)
             .field("renderer_generation", &self.renderer_generation)
             .field("selections_asked", &self.selections_asked)
+            .field("redraw", &self.redraw)
+            .field("last_redraw", &self.last_redraw)
+            .field("carries_chrome", &self.carries_chrome)
             .finish()
     }
 }

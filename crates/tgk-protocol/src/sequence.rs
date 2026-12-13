@@ -197,21 +197,70 @@ pub fn pointer_shape(out: &mut Vec<u8>, name: &str) {
     st(out);
 }
 
-/// Sets SGR text attributes starting from a reset (`SGR 0`), optionally enabling bold, reverse
-/// video, and 24-bit RGB foreground/background colors.
+/// Bitflags of SGR text attributes for [`set_rendition`], combinable with `|`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct TextAttributes(u8);
+
+impl TextAttributes {
+    /// Plain text with no attributes set.
+    pub const NONE: Self = Self(0);
+    /// Bold or increased intensity (`SGR 1`).
+    pub const BOLD: Self = Self(1);
+    /// Faint or decreased intensity (`SGR 2`).
+    pub const DIM: Self = Self(2);
+    /// Italic (`SGR 3`).
+    pub const ITALIC: Self = Self(4);
+    /// Single underline (`SGR 4`).
+    pub const UNDERLINE: Self = Self(8);
+    /// Reverse video: swaps foreground and background colors (`SGR 7`).
+    pub const REVERSE: Self = Self(16);
+    /// Crossed out (`SGR 9`).
+    pub const STRIKETHROUGH: Self = Self(32);
+
+    /// SGR parameter codes for each attribute, in emission order.
+    const CODES: [(Self, &'static [u8]); 6] = [
+        (Self::BOLD, b";1"),
+        (Self::DIM, b";2"),
+        (Self::ITALIC, b";3"),
+        (Self::UNDERLINE, b";4"),
+        (Self::REVERSE, b";7"),
+        (Self::STRIKETHROUGH, b";9"),
+    ];
+
+    /// Returns `true` if all attributes in `other` are set.
+    #[must_use]
+    pub const fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    /// Combines the attributes of `self` and `other` (usable in `const` contexts).
+    #[must_use]
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+}
+
+impl BitOr for TextAttributes {
+    type Output = Self;
+
+    fn bitor(self, other: Self) -> Self {
+        self.union(other)
+    }
+}
+
+/// Sets SGR text attributes starting from a reset (`SGR 0`), enabling `attributes` and optional
+/// 24-bit RGB foreground and background colors.
 pub fn set_rendition(
     out: &mut Vec<u8>,
-    bold: bool,
-    reverse: bool,
+    attributes: TextAttributes,
     foreground: Option<[u8; 3]>,
     background: Option<[u8; 3]>,
 ) {
     out.extend_from_slice(b"\x1b[0");
-    if bold {
-        out.extend_from_slice(b";1");
-    }
-    if reverse {
-        out.extend_from_slice(b";7");
+    for (attribute, code) in TextAttributes::CODES {
+        if attributes.contains(attribute) {
+            out.extend_from_slice(code);
+        }
     }
     for (selector, color) in [(b"38", foreground), (b"48", background)] {
         if let Some(color) = color {
@@ -564,14 +613,30 @@ mod tests {
 
     #[test]
     fn renditions() {
+        let bold_reverse = TextAttributes::BOLD | TextAttributes::REVERSE;
         assert_eq!(
-            golden(|out| set_rendition(out, true, true, Some([1, 2, 3]), Some([40, 50, 255]))),
+            golden(|out| set_rendition(out, bold_reverse, Some([1, 2, 3]), Some([40, 50, 255]))),
             "⎋[0;1;7;38;2;1;2;3;48;2;40;50;255m"
         );
         assert_eq!(
-            golden(|out| set_rendition(out, false, false, None, Some([0, 0, 0]))),
+            golden(|out| set_rendition(out, TextAttributes::NONE, None, Some([0, 0, 0]))),
             "⎋[0;48;2;0;0;0m"
         );
+        let every = [
+            TextAttributes::BOLD,
+            TextAttributes::DIM,
+            TextAttributes::ITALIC,
+            TextAttributes::UNDERLINE,
+            TextAttributes::REVERSE,
+            TextAttributes::STRIKETHROUGH,
+        ]
+        .into_iter()
+        .fold(TextAttributes::NONE, TextAttributes::union);
+        assert_eq!(
+            golden(|out| set_rendition(out, every, None, None)),
+            "⎋[0;1;2;3;4;7;9m"
+        );
+        assert!(every.contains(bold_reverse) && !bold_reverse.contains(every));
         assert_eq!(golden(reset_rendition), "⎋[0m");
     }
 
