@@ -460,8 +460,10 @@ fn redraws_come_once_each_frame_has_been_presented() {
 
 #[test]
 fn redraws_without_frames_come_at_the_frame_rate() {
-    let redraws = redraws_without_frames(20.0, Duration::from_millis(500));
-    assert!((8..=12).contains(&redraws), "{redraws} redraws");
+    // macOS timer coalescing can delay wake-ups by over 100 ms, dropping redraws at faster rates.
+    // Run at 5 fps (200 ms apart) and allow one redraw either way.
+    let redraws = redraws_without_frames(5.0, Duration::from_secs(1));
+    assert!((4..=6).contains(&redraws), "{redraws} redraws");
 }
 
 #[test]
