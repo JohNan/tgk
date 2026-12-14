@@ -43,7 +43,10 @@ pub use self::surface::{DisplayMode, SurfaceId, SurfaceOptions};
 use crate::ids::{FIRST_ID, IdAllocator, LAST_ID};
 use crate::image::ImageError;
 use crate::metrics::{FrameRecord, Metrics};
-use crate::presenter::{Anchoring, Config, Geometry, PresentError, Presenter, ScaleConfig, Sent};
+use crate::presenter::{
+    Anchoring, Config, Geometry, PresentError, Presenter, ScaleConfig, Sent, frame_interval,
+    next_slot,
+};
 use crate::trace::Trace;
 use crate::transport::{Stager, SystemStore, Transport};
 
@@ -1654,13 +1657,10 @@ impl App {
             .min()
     }
 
-    /// Minimum interval between [`Event::Redraw`] events for a surface, preventing a busy loop
+    /// Target interval between [`Event::Redraw`] events for a surface, preventing a busy loop
     /// when an app skips presenting frames.
     fn redraw_interval(&self) -> Duration {
-        // Shave 2 ms off so presented-frame pacing sets the actual rhythm.
-        Duration::try_from_secs_f64(1.0 / self.options.max_fps)
-            .unwrap_or(Duration::ZERO)
-            .saturating_sub(Duration::from_millis(2))
+        frame_interval(self.options.max_fps)
     }
 
     /// Returns the earliest time a paced [`Event::Redraw`] will become due.
@@ -1686,7 +1686,7 @@ impl App {
                 .is_none_or(|last| now >= last + interval);
             if surface.redraw && !surface.ended && !surface.presenter.has_pending() && paced {
                 surface.redraw = false;
-                surface.last_redraw = Some(now);
+                surface.last_redraw = Some(next_slot(surface.last_redraw, interval, now));
                 self.events.push_back(Event::Redraw(surface.id));
             }
         }

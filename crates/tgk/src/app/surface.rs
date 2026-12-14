@@ -138,7 +138,7 @@ pub(crate) struct Surface {
     pub(crate) named: Option<tgk_protocol::kitty::ImageId>,
     /// Whether an [`Event::Redraw`](super::Event::Redraw) is pending for this surface.
     pub(crate) redraw: bool,
-    /// When the last [`Event::Redraw`](super::Event::Redraw) was queued.
+    /// Cadence slot of the last [`Event::Redraw`](super::Event::Redraw) queued.
     pub(crate) last_redraw: Option<std::time::Instant>,
     /// When the pending frame was submitted, if earlier chrome and text-layer updates are waiting
     /// to land with it (for at most `CHROME_WAIT`).

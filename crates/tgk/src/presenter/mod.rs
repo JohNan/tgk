@@ -184,7 +184,7 @@ impl Default for Config {
 impl Config {
     /// The interval between updates at the most updates per second.
     fn interval(&self) -> Duration {
-        Duration::try_from_secs_f64(1.0 / self.max_fps).unwrap_or(Duration::ZERO)
+        frame_interval(self.max_fps)
     }
 
     /// How images are placed and what the terminal answers.
@@ -734,12 +734,7 @@ impl Presenter {
         let seq = self.next_seq;
         self.next_seq += 1;
         let bytes = out.len() - start;
-        let interval = self.pacing_interval();
-        self.last_slot = Some(match self.last_slot {
-            // Less than an interval late: the cadence holds. Later, it starts again.
-            Some(slot) if now < slot + interval * 2 => slot + interval,
-            _ => now,
-        });
+        self.last_slot = Some(next_slot(self.last_slot, self.pacing_interval(), now));
         self.in_flight.push_back(InFlight {
             seq,
             sent_at: now,
@@ -1274,6 +1269,20 @@ impl Presenter {
         self.in_flight
             .front()
             .map(|frame| (frame.seq, frame.sent_at, frame.bytes))
+    }
+}
+
+/// The interval between frames at `max_fps` frames per second.
+pub(crate) fn frame_interval(max_fps: f64) -> Duration {
+    Duration::try_from_secs_f64(1.0 / max_fps).unwrap_or(Duration::ZERO)
+}
+
+/// Cadence slot for an update at `now`. Advances `last` by `interval` when `now` is less than
+/// one interval late, keeping the rate steady; otherwise starts the cadence at `now`.
+pub(crate) fn next_slot(last: Option<Instant>, interval: Duration, now: Instant) -> Instant {
+    match last {
+        Some(slot) if now < slot + interval * 2 => slot + interval,
+        _ => now,
     }
 }
 

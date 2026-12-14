@@ -460,9 +460,22 @@ fn redraws_come_once_each_frame_has_been_presented() {
 
 #[test]
 fn redraws_without_frames_come_at_the_frame_rate() {
+    let redraws = redraws_without_frames(20.0, Duration::from_millis(500));
+    assert!((8..=12).contains(&redraws), "{redraws} redraws");
+}
+
+#[test]
+fn redraws_without_frames_are_capped_at_the_highest_frame_rate() {
+    let redraws = redraws_without_frames(1000.0, Duration::from_millis(100));
+    assert!(redraws <= 110, "{redraws} redraws");
+}
+
+/// Counts the redraws a surface gets during `window` at `max_fps` when it keeps requesting
+/// redraws without presenting frames.
+fn redraws_without_frames(max_fps: f64, window: Duration) -> u32 {
     let session = Harness::new(Profile::ghostty())
         .run(|| {
-            let mut app = App::open(Options::default().max_fps(20.0)).expect("the app opens");
+            let mut app = App::open(Options::default().max_fps(max_fps)).expect("the app opens");
             let surface = app
                 .add_surface(
                     DisplayMode::Fullscreen { chrome_rows: 0 },
@@ -470,9 +483,7 @@ fn redraws_without_frames_come_at_the_frame_rate() {
                     None,
                 )
                 .expect("a surface");
-            // Keep requesting redraws without presenting for 500 ms: at 20 fps, that should
-            // produce roughly 10 redraws instead of spinning.
-            let deadline = Instant::now() + Duration::from_millis(500);
+            let deadline = Instant::now() + window;
             let mut redraws = 0;
             app.request_redraw(surface).expect("asked");
             while run_until_redraw(&mut app, deadline) {
@@ -485,12 +496,43 @@ fn redraws_without_frames_come_at_the_frame_rate() {
         .expect("the session starts");
     let (outcome, output) = finish(session);
     assert!(outcome.status.success(), "{output}");
-    let redraws: u32 = output
+    output
         .rsplit_once("<redraws ")
         .and_then(|(_, rest)| rest.strip_suffix('>'))
         .and_then(|count| count.parse().ok())
-        .expect("a count");
-    assert!((8..=12).contains(&redraws), "{redraws} redraws: {output:?}");
+        .expect("a count")
+}
+
+#[test]
+fn redraws_keep_their_cadence_after_a_late_one() {
+    let session = Harness::new(Profile::ghostty())
+        .run(|| {
+            let mut app = App::open(Options::default().max_fps(2.0)).expect("the app opens");
+            let surface = app
+                .add_surface(
+                    DisplayMode::Fullscreen { chrome_rows: 0 },
+                    SurfaceOptions::default(),
+                    None,
+                )
+                .expect("a surface");
+            let deadline = Instant::now() + TIMEOUT;
+            let redraw = |app: &mut App| {
+                app.request_redraw(surface).expect("asked");
+                assert!(run_until_redraw(app, deadline));
+                Instant::now()
+            };
+            let first = redraw(&mut app);
+            // Take the second redraw 250 ms after it is due.
+            std::thread::sleep(Duration::from_millis(750));
+            redraw(&mut app);
+            let third = redraw(&mut app);
+            app.close().expect("closed");
+            let elapsed = third - first;
+            assert!(elapsed < Duration::from_millis(1125), "{elapsed:?}");
+        })
+        .expect("the session starts");
+    let (outcome, output) = finish(session);
+    assert!(outcome.status.success(), "{output}");
 }
 
 #[test]
