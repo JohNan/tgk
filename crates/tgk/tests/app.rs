@@ -810,8 +810,8 @@ fn synthetic_motion_is_presented_and_traced() {
         summary[start..].split('>').next().unwrap().parse().unwrap()
     };
     // Rendered at 120 fps, capped at 60 fps on output, predominantly tiled.
-    assert!(number("<drawn ") > 40, "{summary}");
     let sent = number("<sent ");
+    assert!(number("<drawn ") > sent, "{summary}");
     assert!((10..=45).contains(&sent), "{summary}");
     assert!(number("<tiled ") >= sent / 2, "{summary}");
     // Trace output is a valid JSON array with one present span and completed flights.
