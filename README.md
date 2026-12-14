@@ -1,5 +1,7 @@
 # tgk: Terminal Graphics Kit
 
+https://github.com/user-attachments/assets/230a0aa7-1923-4c5e-9cf0-890b65034a95
+
 **tgk** brings real, interactive, animated graphics into your terminal, with extremely high performance: multiple WebGL surfaces stream into a terminal window at a steady 60 FPS on an M1 chip at Retina resolutions ([how it works](#how-it-works)). Display formats include:
 - Web pages, including a fully interactive mode
 - WebGL surfaces
