@@ -53,10 +53,14 @@ static ErrorOr<int> take_control_socket()
     if (null < 0 || dup2(null, STDIN_FILENO) < 0)
         return Error::from_errno(errno);
     close(null);
+#ifdef AK_OS_MACOS
     // Raise SO_SNDBUF from macOS's tiny 8 KiB Unix-socket default so multi-megabyte decoded
-    // images transfer smoothly; ignore failure if the OS caps it lower.
+    // images transfer smoothly; ignore failure if the OS caps it lower. On Linux the default is
+    // enough, and the kernel doubles the requested size, so 4 MiB can become an 8 MiB buffer
+    // that keeps the host from noticing when tgk falls behind.
     int buffer = 4 * MiB;
     (void)setsockopt(control, SOL_SOCKET, SO_SNDBUF, &buffer, sizeof(buffer));
+#endif
     return control;
 }
 
