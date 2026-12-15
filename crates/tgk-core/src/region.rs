@@ -44,6 +44,10 @@ pub struct RegionScratch {
     joined: Vec<Span>,
 }
 
+fn reserve_total<T>(buffer: &mut Vec<T>, len: usize) {
+    buffer.reserve(len.saturating_sub(buffer.len()));
+}
+
 /// Non-empty rectangle stored as half-open edges (`left..right`, `top..bottom`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct Edges {
@@ -106,7 +110,30 @@ impl Region {
     /// Note that [`Region::set_rects`] with `n` input rectangles can produce at most
     /// `(2n - 1) * n` banded rectangles in the worst case.
     pub fn reserve(&mut self, rects: usize) {
-        self.rects.reserve(rects.saturating_sub(self.rects.len()));
+        reserve_total(&mut self.rects, rects);
+    }
+
+    /// Reserves capacity in `self` and `scratch` so [`Region::set_rects`] and
+    /// [`Region::simplify_into`] do not allocate.
+    ///
+    /// Makes room for up to `rects` rectangles in `set_rects` and for simplifying the result with
+    /// `simplify_into`. `bands` is the maximum number of horizontal bands their edges can form.
+    pub fn reserve_for(&mut self, rects: usize, bands: usize, scratch: &mut RegionScratch) {
+        self.reserve(bands * rects);
+        reserve_total(&mut scratch.pending, rects);
+        reserve_total(&mut scratch.edges, rects * 2);
+        reserve_total(&mut scratch.active, rects);
+        reserve_total(&mut scratch.spans, rects);
+        reserve_total(&mut scratch.joined, rects);
+        reserve_total(&mut scratch.bands, rects);
+        reserve_total(&mut scratch.spare, rects);
+        while scratch.bands.len() + scratch.spare.len() < bands {
+            scratch.spare.push(Vec::new());
+        }
+        let used = scratch.bands.iter_mut().map(|band| &mut band.spans);
+        for spans in used.chain(&mut scratch.spare) {
+            reserve_total(spans, rects);
+        }
     }
 
     /// Replaces this region with the union of `rects`, reusing `self` and `scratch` allocations.

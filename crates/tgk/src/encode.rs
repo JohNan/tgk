@@ -186,8 +186,11 @@ impl Encoder {
         }
     }
 
-    /// Pre-allocates buffers for images up to `size` so encoding does not allocate later.
-    pub(crate) fn reserve(&mut self, size: PixelSize) {
+    /// Pre-allocates buffers for images up to `size` so encoding them later does not allocate.
+    ///
+    /// `most_side` is the largest width and height, in pixels, of the square blocks in an
+    /// [`Enlarged`] image.
+    pub(crate) fn reserve(&mut self, size: PixelSize, most_side: u32) {
         let count = |pixels: u64| usize::try_from(pixels).unwrap_or(usize::MAX);
         let area = size.area();
         let bands = parallel::share(area, BAND_PIXELS);
@@ -196,9 +199,13 @@ impl Encoder {
         }
         // An image just under the two-thread threshold gives the first band the largest workload.
         let share = (area / bands as u64).max(area.min(BAND_PIXELS * 2));
+        // Work is split into bands of whole rows (or whole rows of square blocks when enlarging),
+        // so a band can be slightly larger than its equal share.
+        let uneven = u64::from(size.width) * u64::from(most_side) * 2;
         for band in &mut self.bands {
-            band.reserve(count(share + u64::from(size.width)), size);
+            band.reserve(count(share + uneven), size);
         }
+        self.palette.start(bands);
         reserve_total(&mut self.other, room_for_png(SMALL_PIXELS));
     }
 
@@ -249,7 +256,10 @@ impl Encoder {
             self.write(source, bands, truecolor(source), effort, &mut other);
             let smaller = other.len() <= png.len();
             if smaller {
-                std::mem::swap(png, &mut other);
+                // Copy instead of swapping: swapping would leave `png` with `other`'s smaller
+                // capacity, forcing it to grow again for the next large picture.
+                png.clear();
+                png.extend_from_slice(&other);
             }
             self.other = other;
             return exact || smaller;
@@ -418,6 +428,7 @@ impl Band {
     /// Pre-allocates buffers for up to `pixels` pixels from an image of `size`.
     fn reserve(&mut self, pixels: usize, size: PixelSize) {
         let lines = pixels * 4 + size.height as usize;
+
         reserve_total(&mut self.ids, pixels);
         reserve_total(&mut self.lines, lines);
         reserve_total(

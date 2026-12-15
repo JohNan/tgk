@@ -54,8 +54,8 @@ use tgk_protocol::reply::GraphicsReply;
 use tgk_protocol::sequence::{self, Framing};
 use tgk_term::ImageUpdates;
 
-pub(crate) use self::flow::Estimates;
 use self::flow::{Credits, MOST_UNMEASURED, Window};
+pub(crate) use self::flow::{Estimates, MAX_IN_FLIGHT};
 use self::link::{Link, wire_len};
 use self::overlay::MOST_OVERLAYS;
 pub use self::scale::Preference;
@@ -216,6 +216,22 @@ impl Config {
         self.acknowledged && self.transport == Transport::Inline
     }
 
+    /// Returns whether the number of frames in flight follows the link (up to [`MAX_IN_FLIGHT`]).
+    ///
+    /// When `false`, it is limited by credits instead.
+    fn has_window(&self) -> bool {
+        self.is_pipelined() && self.credits.is_none()
+    }
+
+    /// Returns the highest number of frames that can be in flight at once.
+    fn max_in_flight(&self) -> usize {
+        if self.has_window() {
+            MAX_IN_FLIGHT
+        } else {
+            Credits::new(self.credits).max()
+        }
+    }
+
     /// Returns whether small inline updates are drawn as separate [overlays](overlay) on top of
     /// the base image.
     fn lays_over(&self) -> bool {
@@ -236,7 +252,7 @@ impl Config {
         // Shift negative z-indices down so overlays stacked above the base image still stay below
         // text.
         let room = if self.lays_over() && self.z_index < 0 {
-            MOST_OVERLAYS
+            i32::from(MOST_OVERLAYS)
         } else {
             0
         };
@@ -486,7 +502,7 @@ impl Presenter {
             pending: None,
             shown: Shown::Unknown,
             has_content: false,
-            in_flight: VecDeque::with_capacity(8),
+            in_flight: VecDeque::with_capacity(config.max_in_flight()),
             credits: Credits::new(config.credits),
             window: Window::default(),
             estimates,
@@ -597,6 +613,11 @@ impl Presenter {
         self.credits.max()
     }
 
+    /// Returns the highest number of frames this surface can have in flight at once.
+    pub(crate) fn max_in_flight(&self) -> usize {
+        self.config.max_in_flight()
+    }
+
     /// Byte count used for throughput estimates: full wire bytes over a link, or pixel payload
     /// bytes for local transports.
     fn cost(&self, frame: &InFlight) -> usize {
@@ -607,9 +628,15 @@ impl Presenter {
         }
     }
 
-    /// Returns whether another frame may be sent within the current credit limit.
+    /// Returns whether another frame may be sent.
+    ///
+    /// Sending is capped by both the frames in flight and the frames still held by the writer.
+    /// When the terminal or connection stops taking data, extra frames would only sit in line and
+    /// go stale before leaving. Holding off lets us send the newest picture as soon as room opens.
     pub(crate) fn has_credit(&self) -> bool {
-        self.in_flight() < self.credits()
+        let held = |frame: &&InFlight| !frame.lost && frame.written_at.is_none();
+        let queued = self.in_flight.iter().filter(held).count();
+        self.in_flight() < self.credits() && queued < self.max_queued()
     }
 
     /// Frames in flight whose fences are still expected.
@@ -786,7 +813,7 @@ impl Presenter {
 
     /// The frames that may be in flight.
     pub(crate) fn credits(&self) -> usize {
-        if !self.config.is_pipelined() || self.config.credits.is_some() {
+        if !self.config.has_window() {
             return self.credits.get();
         }
         let Some(latency) = self.estimates.latency() else {

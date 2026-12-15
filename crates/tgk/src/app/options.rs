@@ -10,7 +10,8 @@ use tgk_core::kernel::DisplayP3;
 use tgk_term::{Capabilities, Key, KeyEvent, KeyKind, Modifiers};
 
 use crate::presenter::{
-    DEFAULT_MAX_FPS, DEFAULT_MIN_SCALE, DEFAULT_TILE_SIZE, DEFAULT_TILING_THRESHOLD, Preference,
+    DEFAULT_MAX_FPS, DEFAULT_MIN_SCALE, DEFAULT_TILE_SIZE, DEFAULT_TILING_THRESHOLD, MAX_IN_FLIGHT,
+    Preference,
 };
 use crate::transport::Transport;
 
@@ -391,12 +392,13 @@ impl Options {
         self
     }
 
-    /// Sets a fixed in-flight frame credit limit per surface, or `None` (default) to adapt
-    /// automatically: 1 or 2 credits locally, or enough to cover round-trip latency over a link
-    /// such as SSH.
+    /// Sets a fixed limit on frames in flight per surface (clamped to `1..=32`).
+    ///
+    /// When `None` (the default), the limit adapts automatically: 1 or 2 locally, and enough to
+    /// cover the round trip over a link such as SSH.
     #[must_use]
     pub fn credits(mut self, credits: Option<usize>) -> Self {
-        self.credits = credits.map(|credits| credits.max(1));
+        self.credits = credits.map(|credits| credits.clamp(1, MAX_IN_FLIGHT));
         self
     }
 
@@ -551,6 +553,8 @@ mod tests {
         assert!((options.min_scale - 1.0).abs() < f64::EPSILON);
         assert!((options.tiling_threshold - 0.4).abs() < f64::EPSILON);
         assert_eq!(options.credits, Some(1));
+        let unlimited = Options::default().credits(Some(usize::MAX));
+        assert_eq!(unlimited.credits, Some(32));
         assert_eq!(options.tile_size, 1);
         assert_eq!(options.device_pixel_ratio, None);
         let shortcuts = Shortcuts::default();

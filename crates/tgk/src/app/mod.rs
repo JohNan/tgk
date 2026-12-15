@@ -1727,26 +1727,36 @@ impl App {
         self.terminal_mut().batch()
     }
 
-    /// Pre-allocates pooled writer batches sized for all active surfaces' in-flight frames so
-    /// steady-state frame presentation performs zero allocations.
+    /// Allocates output buffers and in-flight frame queues up front for all active surfaces, so
+    /// sending frames later allocates nothing.
     fn stock_batches(&mut self) {
-        let mut needs: Vec<(usize, usize)> = self
+        let mut needs: Vec<(usize, usize, usize)> = self
             .surfaces
             .iter()
             .filter(|surface| !surface.ended)
             .map(|surface| {
                 let presenter = &surface.presenter;
-                (presenter.batch_len(), presenter.max_queued())
+                (
+                    presenter.batch_len(),
+                    presenter.max_queued(),
+                    presenter.max_in_flight(),
+                )
             })
             .collect();
         // Reserve largest buffers first so they can also satisfy smaller surfaces.
-        needs.sort_unstable_by_key(|&(len, _)| Reverse(len));
+        needs.sort_unstable_by_key(|&(len, ..)| Reverse(len));
         let terminal = self.terminal_mut();
-        let mut count = 0;
-        for (len, frames) in needs {
-            count += frames;
-            terminal.reserve_batches(count, len);
+        let (mut queued, mut in_flight) = (0, 0);
+        for (len, most_queued, most_in_flight) in needs {
+            queued += most_queued;
+            in_flight += most_in_flight;
+            terminal.reserve_batches(queued, len);
         }
+        // Over a link, the terminal answers each frame twice: once when it reaches the frame and
+        // once when it is done with it, so the queue needs room for twice as many entries.
+        self.fences.reserve(in_flight * 2);
+        self.unwritten.reserve(queued);
+        self.outbox.reserve(queued);
         for surface in &mut self.surfaces {
             surface.stocked = surface.presenter.batch_len();
         }

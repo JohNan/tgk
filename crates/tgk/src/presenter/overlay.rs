@@ -8,7 +8,7 @@
 use tgk_core::{CellSize, PixelRect};
 
 /// Maximum number of overlays on a single surface. The next full image clears them all.
-pub(super) const MOST_OVERLAYS: i32 = 32;
+pub(super) const MOST_OVERLAYS: u8 = 32;
 
 /// An overlay covering `rect` on a surface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,11 +19,21 @@ pub(super) struct Overlay {
 }
 
 /// Active and pending overlays stacked on top of a surface's base image.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub(super) struct Overlays {
     shown: Vec<Overlay>,
     /// Overlays staged by the current update before [`Overlays::commit`].
     laid: Vec<Overlay>,
+}
+
+impl Default for Overlays {
+    fn default() -> Self {
+        let room = || Vec::with_capacity(usize::from(MOST_OVERLAYS));
+        Self {
+            shown: room(),
+            laid: room(),
+        }
+    }
 }
 
 impl Overlays {

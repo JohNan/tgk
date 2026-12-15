@@ -386,6 +386,15 @@ impl Session {
         Ok(rustix::process::kill_process(pid, signal)?)
     }
 
+    /// Freezes the scripted terminal for `duration`.
+    ///
+    /// During that time, the terminal answers nothing and stops reading after at most one more
+    /// read. Tests use this to imitate a connection that hangs for a moment.
+    pub fn stall(&self, duration: Duration) {
+        let _state = self.lock();
+        std::thread::sleep(duration);
+    }
+
     /// Returns a snapshot of all bytes written by the child so far.
     #[must_use]
     pub fn output(&self) -> Vec<u8> {

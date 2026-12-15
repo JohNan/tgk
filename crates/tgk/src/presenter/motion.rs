@@ -47,7 +47,7 @@ const MOST_DISTANCES: usize = 256;
 
 /// Maximum rectangles copied in one frame (each copy command can take milliseconds in some
 /// terminals).
-const MOST_MOVES: usize = 4;
+pub(super) const MOST_MOVES: usize = 4;
 
 /// Maximum pixels a matched rectangle's edges can expand outward (one block's width).
 const MOST_GROWTH: u32 = 64;
@@ -152,15 +152,18 @@ pub(super) struct Motion {
 }
 
 impl Motion {
-    pub(super) fn new() -> Self {
+    /// Creates a detector with all buffers pre-allocated for a surface of `shadow`'s size.
+    pub(super) fn new(shadow: &Shadow) -> Self {
+        let blocks = shadow.grid().block_count();
+        let bands = parallel::share(shadow.size().area(), BAND_PIXELS);
         Self {
-            bands: Vec::new(),
-            old: Vec::new(),
-            new: Vec::new(),
+            bands: vec![Band::new(); bands],
+            old: Vec::with_capacity(bands * MOST_ANCHORS),
+            new: Vec::with_capacity(bands * MOST_ANCHORS),
             table: Vec::with_capacity(MOST_ANCHORS * 2),
             votes: Vec::with_capacity(MOST_DISTANCES),
-            matching: Vec::new(),
-            covered: BitSet::default(),
+            matching: vec![false; blocks],
+            covered: BitSet::with_len(blocks),
             moves: Vec::with_capacity(MOST_MOVES),
             failures: 0,
             skipped: 0,
@@ -180,11 +183,6 @@ impl Motion {
     /// Searches the latest update in `shadow` for moved content. If enough changed pixels match a
     /// single shift, returns that shift and populates [`Motion::moves`].
     pub(super) fn find(&mut self, shadow: &Shadow) -> Option<Shift> {
-        let blocks = shadow.grid().block_count();
-        if self.matching.len() != blocks {
-            self.matching = vec![false; blocks];
-            self.covered = BitSet::with_len(blocks);
-        }
         self.clear();
         let history = shadow.history()?;
         let changed: u64 = shadow.dirty_blocks().map(PixelRect::area).sum();
@@ -611,7 +609,7 @@ mod tests {
                 }
             };
             let shadow = shown(page, moved);
-            let mut motion = Motion::new();
+            let mut motion = Motion::new(&shadow);
             let shift = motion.find(&shadow).expect("the page moved");
             assert_eq!(shift, Shift { dx, dy });
             let left = check_moves(&shadow, &motion, shift);
@@ -637,7 +635,7 @@ mod tests {
                 }
             };
             let shadow = shown(recolored(0), recolored(12));
-            let shift = Motion::new().find(&shadow);
+            let shift = Motion::new(&shadow).find(&shadow);
             assert_eq!(shift, Some(Shift { dx: 0, dy: 12 }), "{ink:?} {paper:?}");
         }
     }
@@ -657,7 +655,7 @@ mod tests {
             }
         };
         let shadow = shown(scrolled(0), scrolled(25));
-        let mut motion = Motion::new();
+        let mut motion = Motion::new(&shadow);
         let shift = motion.find(&shadow).expect("the page moved");
         assert_eq!(shift, Shift { dx: 0, dy: 25 });
         check_moves(&shadow, &motion, shift);
@@ -673,13 +671,13 @@ mod tests {
 
     #[test]
     fn other_changes_are_not_taken_for_motion() {
-        let mut motion = Motion::new();
         // Another page, a flat color, and noise.
         let other = shown(page, |x, y| page(x + 7000, y + 9000));
+        let mut motion = Motion::new(&other);
         assert_eq!(motion.find(&other), None);
         assert_eq!(motion.moves(), []);
         let flat = shown(page, |_, _| [1, 2, 3, 255]);
-        assert_eq!(Motion::new().find(&flat), None);
+        assert_eq!(Motion::new(&flat).find(&flat), None);
         let noise = |seed: u32| {
             move |x: u32, y: u32| {
                 let value = Rng::new(u64::from(seed) << 48 | u64::from(y) << 24 | u64::from(x));
@@ -687,10 +685,11 @@ mod tests {
                 [r, g, b, 255]
             }
         };
-        assert_eq!(Motion::new().find(&shown(noise(1), noise(2))), None);
+        let replaced = shown(noise(1), noise(2));
+        assert_eq!(Motion::new(&replaced).find(&replaced), None);
         // Translated noise should still be detected even though every pixel is a candidate anchor.
         let moved = shown(noise(1), |x, y| noise(1)(x + 5, y + 11));
-        let shift = Motion::new().find(&moved);
+        let shift = Motion::new(&moved).find(&moved);
         assert_eq!(shift, Some(Shift { dx: 5, dy: 11 }));
     }
 
@@ -700,16 +699,16 @@ mod tests {
             page,
             |x, y| if x < 60 && y < 60 { [0; 4] } else { page(x, y) },
         );
-        assert_eq!(Motion::new().find(&shadow), None);
+        assert_eq!(Motion::new(&shadow).find(&shadow), None);
         let mut still = shown(page, |x, y| page(x, y + 5));
         show(&mut still, |x, y| page(x, y + 5));
-        assert_eq!(Motion::new().find(&still), None, "nothing changed");
+        assert_eq!(Motion::new(&still).find(&still), None, "nothing changed");
     }
 
     #[test]
     fn searches_are_spaced_out_while_nothing_moves() {
-        let mut motion = Motion::new();
         let mut shadow = Shadow::new(SIZE, PixelSize::new(256, 256), None);
+        let mut motion = Motion::new(&shadow);
         shadow.keep_history();
         let mut searched = Vec::new();
         for frame in 0..60_u32 {

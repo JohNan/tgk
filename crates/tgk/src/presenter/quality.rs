@@ -22,6 +22,9 @@ const FLUID_FPS: f64 = 20.0;
 /// Supported integer resolution divisors, from sharpest to coarsest.
 const DIVISORS: [u32; 4] = [1, 2, 3, 4];
 
+/// Largest integer by which a frame's width and height are ever divided.
+pub(super) const MOST_DIVISOR: u32 = DIVISORS[DIVISORS.len() - 1];
+
 /// Tolerance below `min_scale` when matching a divisor, so `1/3` qualifies for `min_scale = 0.35`.
 const SCALE_TOLERANCE: f64 = 0.02;
 

@@ -35,9 +35,9 @@ use tgk_protocol::kitty::{
 use tgk_protocol::sequence::Framing;
 use tgk_term::ImageUpdates;
 
-use super::motion::Motion;
+use super::motion::{MOST_MOVES, Motion};
 use super::overlay::{MOST_OVERLAYS, Overlay, Overlays, whole_cells};
-use super::quality::{After, Change, Detail, Frame, Pace, Quality, Verdict};
+use super::quality::{After, Change, Detail, Frame, MOST_DIVISOR, Pace, Quality, Verdict};
 use super::scale::{REFINE_AFTER, ScaleConfig};
 use super::{
     Anchoring, Config, Layout, Placing, Presenter, Shown, Strategy, Tally, Written, area_len,
@@ -206,7 +206,7 @@ impl Link {
             divides,
             encoder: Encoder::new(),
             quality: Quality::new(scale, config.interval()),
-            motion: (updates.edits && updates.copies).then(Motion::new),
+            motion: None,
             overlays: Overlays::default(),
             hidden: false,
             checked_at: None,
@@ -239,21 +239,23 @@ impl Link {
         self.quality.reset();
         // Pre-allocate for worst-case sizes to avoid per-frame heap allocations.
         let size = shadow.size();
-        reserve_total(&mut self.rest, blocks * 2);
         reserve_total(&mut self.divided, area_len(shrunk(size, 2), 4));
         if self.sends_png() {
-            self.encoder.reserve(size);
+            self.encoder.reserve(size, MOST_DIVISOR);
             reserve_total(&mut self.data, room_for_png(area_len(size, 1)));
+        } else {
+            reserve_total(&mut self.data, area_len(size, 4));
         }
-        for alternate in [false, true] {
-            self.region
-                .set_rects(grid.blocks(alternate), &mut self.scratch);
-        }
-        self.region
-            .simplify_into(MAX_PATCHES, &mut self.simplified, &mut self.scratch);
+        // What remains to be sent is each changed block minus the moved rectangles. The top and
+        // bottom edges of each moved rectangle can split a row of blocks, adding up to two bands.
+        let bands = grid.block_rows() + 2 * MOST_MOVES;
+        let rects = bands * grid.block_columns();
+        reserve_total(&mut self.rest, rects);
+        self.region.reserve_for(rects, bands, &mut self.scratch);
+        self.simplified.reserve(MAX_PATCHES);
         shadow.bound_changes();
-        if self.motion.is_some() {
-            self.motion = Some(Motion::new());
+        if self.updates.edits && self.updates.copies {
+            self.motion = Some(Motion::new(shadow));
             shadow.keep_history();
         }
     }
@@ -421,8 +423,7 @@ impl Link {
     /// they fit.
     fn lay_patches(&mut self, ids: usize) -> bool {
         let rects = self.patches.iter().map(|&(rect, _)| rect);
-        let most = usize::try_from(MOST_OVERLAYS).unwrap_or(0);
-        self.overlays.lay(rects, ids.min(most))
+        self.overlays.lay(rects, ids.min(MOST_OVERLAYS.into()))
     }
 
     /// Total pixel area of the current patches.

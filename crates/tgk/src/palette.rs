@@ -20,8 +20,12 @@ const SLOTS: usize = MAX_COLORS * 2;
 /// High bits kept per RGB channel when binning colors.
 const BIN_BITS: u32 = 5;
 
-/// Total 3D color bins for opaque images.
+/// Number of bins used to group similar colors in an opaque image.
+///
+/// This is also the maximum number of local color IDs any image can have, since individually
+/// counted colors are limited to fewer ([`MAX_COLORS`], checked by the assertion below).
 const BINS: usize = 1 << (3 * BIN_BITS);
+const _: () = assert!(MAX_COLORS <= BINS);
 
 /// Sentinel marking an empty hash-table slot.
 const FREE: u16 = u16::MAX;
@@ -45,8 +49,8 @@ impl Tally {
         Self {
             slots: vec![(0, FREE); SLOTS],
             colors: Vec::with_capacity(MAX_COLORS),
-            counts: Vec::with_capacity(MAX_COLORS),
-            sums: Vec::new(),
+            counts: Vec::with_capacity(BINS),
+            sums: Vec::with_capacity(BINS),
         }
     }
 
@@ -202,9 +206,9 @@ impl Palette {
             tables: Vec::new(),
             exact: false,
             union: Tally::new(),
-            entries: Vec::new(),
+            entries: Vec::with_capacity(BINS),
             groups: Vec::with_capacity(ENTRIES),
-            indices: Vec::new(),
+            indices: Vec::with_capacity(BINS),
         }
     }
 
@@ -223,11 +227,12 @@ impl Palette {
         &self.tables[band]
     }
 
-    fn start(&mut self, bands: usize) {
+    /// Empties the palette and ensures each of `bands` bands has a lookup table with enough room.
+    pub(crate) fn start(&mut self, bands: usize) {
         self.colors.clear();
         self.entries.clear();
         while self.tables.len() < bands {
-            self.tables.push(Vec::new());
+            self.tables.push(Vec::with_capacity(BINS));
         }
     }
 

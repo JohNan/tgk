@@ -73,6 +73,8 @@ mod synthetic;
     reason = "a test utility shared by the crates; each uses part of it"
 )]
 mod test_rng;
+#[cfg(test)]
+mod test_scene;
 mod trace;
 mod transport;
 

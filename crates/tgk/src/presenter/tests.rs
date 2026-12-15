@@ -621,7 +621,7 @@ fn small_changes_go_over_images_that_cannot_be_edited() {
     // without exceeding -50.
     let text = String::from_utf8_lossy(&rig.batch);
     assert!(
-        text.contains(&format!("z={}", -50 - MOST_OVERLAYS + 1)),
+        text.contains(&format!("z={}", -50 - i32::from(MOST_OVERLAYS) + 1)),
         "{text}"
     );
     rig.show_exactly(rig.frame(with_corner([4, 5, 6, 255])));
@@ -1280,6 +1280,7 @@ pub(crate) fn run_motion(rig: &mut Rig, link: &mut Link, motion: Duration, end: 
             if let Some(sent) = rig.presenter.present(&mut rig.batch, now).unwrap() {
                 run.waits.push(link.send(&sent, now));
                 run.sent.push((now - start, sent.scale));
+                rig.presenter.on_written(sent.seq, now);
                 rig.deliver(None);
             }
         }
@@ -1401,6 +1402,7 @@ fn run_frames(
                         scale: sent.scale,
                         wait: link.send(&sent, rig.now),
                     });
+                    rig.presenter.on_written(sent.seq, rig.now);
                     rig.deliver(None);
                 }
             }
@@ -1541,6 +1543,41 @@ fn frames_do_not_queue_up_on_a_slow_link() {
     // The link should still stay saturated despite the 200 ms round trip.
     let fps = run.fps(Duration::from_secs(1), motion);
     assert!(fps >= 24.0, "{fps} fps: {:?}", run.sent);
+}
+
+#[test]
+fn frames_do_not_queue_up_while_writer_is_stalled() {
+    let mut rig = Rig::new(Transport::Inline);
+    let mut link = Link::new(4e6, OVERHEAD, rig.now).away(Duration::from_millis(150));
+    let second = Duration::from_secs(1);
+    run_motion(&mut rig, &mut link, second, second * 2);
+    assert_eq!(rig.presenter.in_flight(), 0);
+    assert!(rig.presenter.credits() >= 10, "{}", rig.presenter.credits());
+    // Simulate a stalled terminal: stop reporting frames as written from here on.
+    let mut sent = Vec::new();
+    for seed in 200..220 {
+        rig.now += Duration::from_millis(16);
+        rig.presenter
+            .submit(FrameHandle::owned(rig.frame(pattern(seed))));
+        if rig.presenter.next_present(rig.now) == Some(rig.now) {
+            rig.batch.clear();
+            let frame = rig.presenter.present(&mut rig.batch, rig.now).unwrap();
+            sent.push(frame.expect("a frame is due").seq);
+            rig.deliver(None);
+        }
+    }
+    assert_eq!(
+        sent.len(),
+        2,
+        "expected one frame being written and one queued behind it"
+    );
+    assert_eq!(rig.presenter.next_present(rig.now), None);
+    // Once the first frame finishes writing, the next frame sent shows the newest picture,
+    // skipping all intermediate ones.
+    rig.presenter.on_written(sent[0], rig.now);
+    assert!(rig.presenter.next_present(rig.now).is_some());
+    rig.present().unwrap();
+    rig.assert_shows(&rig.frame(pattern(219)));
 }
 
 #[test]

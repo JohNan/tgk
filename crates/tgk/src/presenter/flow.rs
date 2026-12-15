@@ -72,8 +72,11 @@ const QUEUED_AFTER: u32 = 4;
 /// Initial in-flight frame limit before any wait times have been observed.
 const INITIAL_WINDOW: usize = 4;
 
-/// Maximum in-flight frames on a link (enough for 60 fps over a 500 ms round trip).
-const MAX_WINDOW: usize = 32;
+/// Maximum number of frames allowed in flight at once, whether chosen by the link or set via
+/// [`Options::credits`](crate::Options::credits).
+///
+/// This is enough for 60 fps over a 500 ms round trip.
+pub(crate) const MAX_IN_FLIGHT: usize = 32;
 
 #[derive(Debug, Clone, Copy, Default)]
 struct Sample {
@@ -389,7 +392,7 @@ impl Window {
         let trip = latency + TOLERABLE_WAIT;
         let needed = trip.as_nanos().div_ceil(interval.as_nanos().max(1));
         usize::try_from(needed)
-            .unwrap_or(MAX_WINDOW)
+            .unwrap_or(MAX_IN_FLIGHT)
             .saturating_add(2)
             .min(self.frames)
     }
@@ -399,7 +402,7 @@ impl Window {
     pub(crate) fn note_wait(&mut self, seq: u64, newest: u64, wait: Duration) {
         if wait <= TOLERABLE_WAIT {
             self.late = 0;
-            self.frames = (self.frames + 1).min(MAX_WINDOW);
+            self.frames = (self.frames + 1).min(MAX_IN_FLIGHT);
         } else if seq > self.cut_at {
             self.late += 1;
             if self.late >= QUEUED_AFTER {

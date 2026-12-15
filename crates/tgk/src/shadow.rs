@@ -135,16 +135,6 @@ impl Grid {
         self.block_columns() * self.block_rows()
     }
 
-    /// Iterates over all blocks, or a checkerboard subset when `alternate` is `true` (used to
-    /// pre-size scratch regions for worst-case fragmented damage).
-    pub(crate) fn blocks(&self, alternate: bool) -> impl Iterator<Item = PixelRect> + '_ {
-        (0..self.block_rows()).flat_map(move |row| {
-            (0..self.block_columns())
-                .filter(move |column| !alternate || (row + column) % 2 == 0)
-                .map(move |column| self.block(column, row))
-        })
-    }
-
     pub(crate) fn tile_columns(&self) -> usize {
         self.tile_x.len().saturating_sub(1)
     }
