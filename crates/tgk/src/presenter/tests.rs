@@ -149,14 +149,29 @@ impl Rig {
     /// Presents what is due at `now`, and lets the model execute the batch and answer the
     /// fence.
     pub(crate) fn present_at(&mut self, now: Instant) -> Option<Sent> {
+        self.present_slowly(now, Duration::ZERO)
+    }
+
+    /// Simulates 10 seconds of prior encoding so the pause clock starts behind real time.
+    fn has_been_busy(&mut self) {
+        let busy = Duration::from_secs(10);
+        self.now += busy;
+        self.presenter.on_busy(busy);
+    }
+
+    /// Like [`Rig::present_at`], simulating frame encoding that takes `encoding`.
+    fn present_slowly(&mut self, now: Instant, encoding: Duration) -> Option<Sent> {
         self.now = now;
         self.batch.clear();
         let sent = self.presenter.present(&mut self.batch, self.now).unwrap();
+        self.now += encoding;
         if let Some(sent) = &sent {
             tgk_protocol::sequence::query_device_attributes(&mut self.batch);
+            self.presenter.on_submitted(sent.seq, self.now);
             // The model reads the batch at once: written as soon as it is sent.
             self.presenter.on_written(sent.seq, self.now);
         }
+        self.presenter.on_busy(encoding);
         self.deliver(sent.map(|sent| sent.seq));
         sent
     }
@@ -1543,6 +1558,105 @@ fn frames_do_not_queue_up_on_a_slow_link() {
     // The link should still stay saturated despite the 200 ms round trip.
     let fps = run.fps(Duration::from_secs(1), motion);
     assert!(fps >= 24.0, "{fps} fps: {:?}", run.sent);
+}
+
+#[test]
+fn slow_encoding_does_not_count_as_a_pause() {
+    for transport in [Transport::Inline, Transport::SharedMemory] {
+        let mut rig = scaling(transport);
+        rig.has_been_busy();
+        let mut link = Link::new(250e3, OVERHEAD, rig.now);
+        let second = Duration::from_secs(1);
+        run_motion(&mut rig, &mut link, second, second);
+        while let Some(at) = link.next_answer() {
+            rig.now = rig.now.max(at);
+            link.answer(&mut rig.presenter, rig.now);
+        }
+        rig.presenter
+            .submit(FrameHandle::owned(rig.frame(pattern(200))));
+        let due = rig
+            .presenter
+            .next_present(rig.now)
+            .expect("pending frame is due");
+        let sent = rig.present_slowly(due, REFINE_AFTER * 2).unwrap();
+        assert!(
+            sent.scale < 1.0,
+            "{transport:?}: motion is still downscaled"
+        );
+        let sharpened = |rig: &Rig| {
+            let due = rig
+                .presenter
+                .next_present(rig.now)
+                .expect("refinement is scheduled");
+            due.duration_since(rig.now)
+        };
+        let left = sharpened(&rig);
+        let most = REFINE_AFTER * 3 / 4..=REFINE_AFTER;
+        assert!(most.contains(&left), "{transport:?}: {left:?}");
+        // Encoding time for another surface barely counts as a pause either.
+        let busy = |rig: &mut Rig| {
+            rig.now += REFINE_AFTER * 2;
+            rig.presenter.on_busy(REFINE_AFTER * 2);
+        };
+        busy(&mut rig);
+        let left = sharpened(&rig);
+        assert!(left > REFINE_AFTER / 2, "{transport:?}: {left:?}");
+        // Even if other surfaces keep encoding, an idle surface still sharpens eventually.
+        for _ in 0..5 {
+            busy(&mut rig);
+        }
+        assert_eq!(sharpened(&rig), Duration::ZERO, "{transport:?}");
+    }
+}
+
+#[test]
+fn motion_is_detected_despite_slow_encoding() {
+    let mut rig = scaling(Transport::Inline);
+    let scales = [1, 2].map(|seed| {
+        rig.presenter.estimates = Estimates::measured(100e3);
+        let frame = rig.frame(noise(seed));
+        rig.presenter.submit(FrameHandle::owned(frame));
+        let due = rig.now + Duration::from_millis(16);
+        let sent = rig.present_slowly(due, Duration::from_millis(700));
+        sent.expect("frame was sent").scale
+    });
+    assert!(
+        (scales[0] - 1.0).abs() < f64::EPSILON,
+        "first frame stays sharp in case it is a one-off"
+    );
+    assert!(scales[1] < 1.0, "second frame should downscale: {scales:?}");
+}
+
+#[test]
+fn slow_encoding_does_not_make_parts_look_still() {
+    let mut rig = over_a_link(ImageUpdates::ALL);
+    rig.has_been_busy();
+    let frame = rig.frame(noise(1));
+    rig.presenter.submit(FrameHandle::owned(frame));
+    rig.present_slowly(rig.now, REFINE_AFTER * 2).unwrap();
+    // Simulate another slow encode on a different surface.
+    rig.now += REFINE_AFTER * 2;
+    rig.presenter.on_busy(REFINE_AFTER * 2);
+    // Almost all of that elapsed time was spent encoding, so the rest of the surface should not
+    // refine yet.
+    let sent = rig.show(rig.frame(animated_corner(0))).unwrap();
+    assert_eq!(
+        sent.pixels,
+        32 * 32,
+        "only the changed corner should be sent"
+    );
+    let rests = rig.now;
+    assert_eq!(
+        rig.presenter.next_present(rests),
+        Some(rests + REFINE_AFTER)
+    );
+    rig.settle();
+    assert!(
+        rig.now - rests < Duration::from_secs(1),
+        "{:?}",
+        rig.now - rests
+    );
+    rig.assert_shows(&rig.frame(animated_corner(0)));
 }
 
 #[test]

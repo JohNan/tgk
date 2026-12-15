@@ -101,7 +101,7 @@ const HIDDEN: NonZeroU32 = NonZeroU32::MIN.saturating_add(1);
 /// Tracks a block that is not yet displayed at exact full-resolution fidelity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Rough {
-    /// When the block last changed.
+    /// When the block last changed, on the [pause clock](Presenter::pause_clock).
     changed: Instant,
     /// True if the block is downscaled, not merely palette-quantized.
     coarse: bool,
@@ -134,7 +134,8 @@ pub(super) struct Link {
     hidden: bool,
     /// Timestamp of the last liveness check on the base image.
     checked_at: Option<Instant>,
-    /// Timestamp of the last content change on the surface.
+    /// Timestamp of the last content change on the surface, on the
+    /// [pause clock](Presenter::pause_clock).
     changed_at: Option<Instant>,
     /// Per-block roughness state, plus a scratch copy from before the current update.
     rough: Vec<Option<Rough>>,
@@ -630,7 +631,7 @@ impl Presenter {
         now: Instant,
     ) -> Written {
         if changed {
-            link.changed_at = Some(now);
+            link.changed_at = Some(self.pause_clock(now));
             return self.write_frame(link, out, now);
         }
         // Motion has stopped, or the terminal lost the image.
@@ -692,7 +693,7 @@ impl Presenter {
         while !(link.moves.is_empty() && link.patches.is_empty()) {
             let written = self.write_update(link, Detail::Exact, out);
             tally.add(written.pixels, written.payload);
-            link.commit(&self.shadow, Detail::Exact, now);
+            link.commit(&self.shadow, Detail::Exact, self.pause_clock(now));
             link.find_rough(&self.shadow);
         }
         Written::full(tally)
@@ -716,10 +717,8 @@ impl Presenter {
             oldest.checked_add(still_for.max(REFINE_AFTER))?
         };
         // Avoid refining in the middle of an active animation.
-        Some(
-            link.changed_at
-                .map_or(due, |changed| due.max(changed + REFINE_AFTER)),
-        )
+        let changed = link.changed_at.map(|changed| changed + REFINE_AFTER);
+        Some(changed.map_or(due, |paused| due.max(paused)) + self.uncounted)
     }
 
     /// Returns whether the terminal currently holds a full-resolution image that can be patched.
@@ -857,7 +856,7 @@ impl Presenter {
                 Verdict::Again => out.truncate(from),
             }
         };
-        link.commit(&self.shadow, detail, now);
+        link.commit(&self.shadow, detail, self.pause_clock(now));
         // Emit the liveness check after the update so it does not alter pixels copied by `moves`.
         self.write_check(link, out, now);
         // Piggyback refinement for idle blocks when spare frame budget remains, since motion
@@ -891,7 +890,7 @@ impl Presenter {
     ) -> Written {
         self.write_image(link, encoded, out, now);
         link.rough.fill((!encoded.exact).then_some(Rough {
-            changed: link.changed_at.unwrap_or(now),
+            changed: link.changed_at.unwrap_or(self.pause_clock(now)),
             coarse: matches!(detail, Detail::Coarse(_)),
         }));
         self.shown = Shown::Full;
@@ -957,6 +956,7 @@ impl Presenter {
         // While link speed is unknown, this first frame also serves to measure it. Schedule a
         // sharp frame as soon as the link is measured, skipping the usual pause.
         let measures = self.estimates.throughput().is_none();
+        let now = self.pause_clock(now);
         self.shown = Shown::Reduced(if measures { now } else { now + REFINE_AFTER });
         let mut tally = Tally::default();
         encoded.count(encoded.size.area(), &mut tally);
@@ -1145,7 +1145,7 @@ impl Presenter {
             if out.len() > start && room == 0 {
                 break;
             }
-            let Some((rect, detail)) = link.due(&self.shadow, room, now) else {
+            let Some((rect, detail)) = link.due(&self.shadow, room, self.pause_clock(now)) else {
                 break;
             };
             let exact = if link.updates.edits {

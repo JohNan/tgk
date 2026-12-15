@@ -281,6 +281,12 @@ const LINK_TIMEOUT: Duration = Duration::from_secs(10);
 /// leave the link waiting for the next encode.
 const LEAD: Duration = Duration::from_millis(10);
 
+/// Fraction of encoding time that counts as a pause in motion.
+///
+/// Kept small because no new frame can arrive during encoding, yet non-zero so idle content still
+/// sharpens while another surface or region keeps the encoder busy.
+const BUSY_SHARE: f64 = 0.1;
+
 /// Exponential smoothing weight for per-frame encoding and preparation time.
 const PREPARATION_WEIGHT: f64 = 0.2;
 
@@ -331,8 +337,8 @@ enum Layout {
 enum Shown {
     /// Terminal contents cannot be relied on; the full surface must be resent.
     Unknown,
-    /// Last frame was sent at reduced resolution; sharpen at this deadline if no new frame
-    /// arrives.
+    /// Last frame was sent at reduced resolution; sharpen at this
+    /// [pause-clock](Presenter::pause_clock) deadline if no new frame arrives.
     Reduced(Instant),
     /// Last frame is displayed at full resolution (on a link, some blocks may still need
     /// [refinement](Presenter::refinement_due)).
@@ -454,6 +460,9 @@ pub(crate) struct Presenter {
     credits: Credits,
     window: Window,
     estimates: Estimates,
+    /// Cumulative encoding time excluded from pauses (how far the
+    /// [pause clock](Presenter::pause_clock) lags behind real time).
+    uncounted: Duration,
     /// Smoothed time spent encoding a frame before handing its bytes to the writer.
     preparation: Duration,
     /// Ideal cadence slot of the last frame so slight wakeup jitter does not drift the FPS.
@@ -506,6 +515,7 @@ impl Presenter {
             credits: Credits::new(config.credits),
             window: Window::default(),
             estimates,
+            uncounted: Duration::ZERO,
             preparation: Duration::ZERO,
             last_slot: None,
             last_answer: None,
@@ -591,7 +601,7 @@ impl Presenter {
         match self.shown {
             _ if !self.has_content => None,
             Shown::Unknown => Some(now),
-            Shown::Reduced(refine_at) => Some(refine_at),
+            Shown::Reduced(refine_at) => Some(refine_at + self.uncounted),
             Shown::Full => self.refinement_due(),
         }
     }
@@ -701,17 +711,33 @@ impl Presenter {
     }
 
     /// Records when frame `seq` finished encoding and was handed to the writer. On a link,
-    /// transfer timing starts from this point.
+    /// transfer timing and quality timers start from this point.
     pub(crate) fn on_submitted(&mut self, seq: u64, at: Instant) {
-        if !self.config.is_pipelined() {
+        let Some(frame) = self.in_flight.back_mut().filter(|frame| frame.seq == seq) else {
             return;
+        };
+        let started = frame.sent_at;
+        let prepared = at.saturating_duration_since(started);
+        if let Some(link) = &mut self.link {
+            link.quality.on_encoded(started, at);
         }
-        if let Some(frame) = self.in_flight.back_mut().filter(|frame| frame.seq == seq) {
-            let prepared = at.saturating_duration_since(frame.sent_at);
+        if self.config.is_pipelined() {
             frame.sent_at = at;
             self.preparation = self.preparation.mul_f64(1.0 - PREPARATION_WEIGHT)
                 + prepared.mul_f64(PREPARATION_WEIGHT);
         }
+    }
+
+    /// Records `busy` spent encoding frames on any surface. Most of that time is excluded from
+    /// motion pauses (see [`BUSY_SHARE`]).
+    pub(crate) fn on_busy(&mut self, busy: Duration) {
+        self.uncounted += busy.mul_f64(1.0 - BUSY_SHARE);
+    }
+
+    /// Maps real time `now` onto the pause clock, which barely advances during encoding so slow
+    /// encoding does not trigger premature refinement.
+    fn pause_clock(&self, now: Instant) -> Instant {
+        now.checked_sub(self.uncounted).unwrap_or(now)
     }
 
     /// Records when the terminal answered frame `seq`'s opening query, updating latency and window
@@ -1038,7 +1064,7 @@ impl Presenter {
         self.shown = if size == full {
             Shown::Full
         } else {
-            Shown::Reduced(now + REFINE_AFTER)
+            Shown::Reduced(self.pause_clock(now) + REFINE_AFTER)
         };
         Ok(Written {
             strategy: Strategy::Single,

@@ -248,8 +248,9 @@ pub(super) struct Quality {
     /// Estimated full-resolution byte size of the whole surface, extrapolated from the last coarse
     /// full-surface frame.
     whole: f64,
-    /// Backoff deadline and next duration for staying sharp when downscaling proves ineffective.
-    sharp_until: Option<Instant>,
+    /// When coarse encoding last failed to save enough bytes, and how long to stay at full
+    /// resolution afterward.
+    futile_at: Option<Instant>,
     sharp_for: Duration,
     #[cfg(test)]
     changes: u64,
@@ -276,8 +277,8 @@ impl Quality {
             fits_since: None,
             tried_at: None,
             whole: 0.0,
-            sharp_until: None,
-            sharp_for: SHARP_FOR,
+            futile_at: None,
+            sharp_for: Duration::ZERO,
             #[cfg(test)]
             changes: 0,
         }
@@ -349,6 +350,17 @@ impl Quality {
         }
     }
 
+    /// Shifts timestamps recorded at `started` forward to `at` once encoding finishes, so a
+    /// frame's encoding time does not count toward intervals measured from it.
+    pub(super) fn on_encoded(&mut self, started: Instant, at: Instant) {
+        let noted = [&mut self.heavy_at, &mut self.tried_at, &mut self.futile_at];
+        for noted in noted.into_iter().flatten() {
+            if *noted == started {
+                *noted = at;
+            }
+        }
+    }
+
     /// Returns whether `frame` is allowed to be downscaled.
     fn can_divide(&self, frame: &Frame) -> bool {
         self.enabled && frame.change.divides > 0
@@ -382,7 +394,9 @@ impl Quality {
             }
             return Some(Detail::Coarse(self.divisor()));
         }
-        let stays_sharp = self.sharp_until.is_some_and(|until| frame.now < until);
+        let stays_sharp = self
+            .futile_at
+            .is_some_and(|at| frame.now < at + self.sharp_for);
         if takes <= self.budget || stays_sharp {
             return None;
         }
@@ -412,12 +426,12 @@ impl Quality {
             MOST_LEFT / f64::from(divisor)
         };
         if bytes <= full * most {
-            self.sharp_for = SHARP_FOR;
+            self.sharp_for = Duration::ZERO;
             return false;
         }
         self.reset();
-        self.sharp_until = Some(frame.now + self.sharp_for);
-        self.sharp_for = (self.sharp_for * 2).min(LONGEST_SHARP);
+        self.futile_at = Some(frame.now);
+        self.sharp_for = (self.sharp_for * 2).clamp(SHARP_FOR, LONGEST_SHARP);
         true
     }
 
@@ -687,6 +701,44 @@ mod tests {
             assert_eq!(sent, (Detail::Near, 1));
         }
         assert_eq!(quality.changes(), 0);
+    }
+
+    #[test]
+    fn time_spent_encoding_is_no_pause() {
+        let mut quality = enabled();
+        let (sizes, link) = ((2_400_000, 800_000, video as fn(u32) -> f64), link(4.0));
+        let slow = Duration::from_millis(700);
+        let first = Instant::now();
+        let sent = run(&mut quality, first, ALL, sizes, &link);
+        assert_eq!(
+            sent,
+            (Detail::Near, 1),
+            "first heavy frame may be a one-off"
+        );
+        quality.on_encoded(first, first + slow);
+        let second = first + slow + FRAME;
+        let sent = run(&mut quality, second, ALL, sizes, &link);
+        assert_eq!(
+            sent,
+            (Detail::Coarse(2), 2),
+            "slow encoding did not break motion"
+        );
+        assert!(quality.is_whole_due(second, false));
+        quality.on_encoded(second, second + slow);
+        assert!(!quality.is_whole_due(second + slow + FRAME, false));
+        assert!(quality.is_whole_due(second + slow + TRY_EVERY, false));
+        // Downscaling this chart does not save enough bytes, so frames stay sharp for `SHARP_FOR`
+        // after encoding finishes, not from when encoding began.
+        let mut quality = enabled();
+        let chart = (2_400_000, 800_000, chart as fn(u32) -> f64);
+        run(&mut quality, first, PART, chart, &link);
+        let sent = run(&mut quality, first + FRAME, PART, chart, &link);
+        assert_eq!(sent, (Detail::Near, 2));
+        quality.on_encoded(first + FRAME, first + SHARP_FOR);
+        for later in [SHARP_FOR * 3 / 2, SHARP_FOR * 3 / 2 + FRAME] {
+            let sent = run(&mut quality, first + later, PART, chart, &link);
+            assert_eq!(sent, (Detail::Near, 1));
+        }
     }
 
     #[test]

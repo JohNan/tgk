@@ -2355,9 +2355,11 @@ struct OverSlowLink {
     last: f64,
 }
 
-/// Runs `animate` on a fullscreen surface over a simulated 1 MB/s, 20 ms latency link, then lets
-/// it settle and returns the recorded delivery stats.
-fn over_a_slow_link(animate: fn(&mut App, tgk::SurfaceId, Instant)) -> OverSlowLink {
+/// Presents 45 frames at up to 30 fps on a fullscreen surface over a simulated 1 MB/s link with
+/// 20 ms latency, then lets the surface settle and returns the recorded delivery stats.
+///
+/// Calls `draw(pixel_index, width, frame_number)` for each pixel.
+fn over_a_slow_link(draw: fn(usize, usize, u32) -> u32) -> OverSlowLink {
     let link = tgk::term::harness::Link {
         bytes_per_second: 1_000_000,
         latency: Duration::from_millis(20),
@@ -2375,9 +2377,24 @@ fn over_a_slow_link(animate: fn(&mut App, tgk::SurfaceId, Instant)) -> OverSlowL
                     None,
                 )
                 .expect("a surface");
-            let stopped = Instant::now() + Duration::from_millis(2000);
-            animate(&mut app, surface, stopped);
-            run_until(&mut app, Instant::now() + Duration::from_millis(1500));
+            let size = app.surface_size(surface).expect("a surface");
+            // Present a fixed number of frames rather than running for a fixed duration so slower
+            // machines still produce enough frames.
+            for number in 0..45 {
+                let next = Instant::now() + Duration::from_millis(33);
+                let mut frame = FrameBuffer::new(size, PixelFormat::Rgba8, AlphaMode::Straight);
+                let pixels = frame.pixels_mut().as_chunks_mut::<4>().0.iter_mut();
+                for (place, pixel) in pixels.enumerate() {
+                    let color = draw(place, size.width as usize, number) | 0xff00_0000;
+                    *pixel = color.to_le_bytes();
+                }
+                frame.damage_mut().set_rect(PixelRect::from_size(size));
+                app.present(surface, FrameHandle::owned(frame))
+                    .expect("presented");
+                run_until(&mut app, next);
+            }
+            let stopped = Instant::now();
+            run_until(&mut app, stopped + Duration::from_millis(1500));
             assert!(app.flush(Duration::from_secs(10)).expect("flushed"));
             let metrics = app.metrics(surface).expect("metrics");
             let records: Vec<_> = metrics.records().copied().collect();
@@ -2412,32 +2429,6 @@ fn over_a_slow_link(animate: fn(&mut App, tgk::SurfaceId, Instant)) -> OverSlowL
     }
 }
 
-/// Presents frames at 30 fps until `stop`, calling `draw(pixel_index, width, frame_number)` for
-/// each pixel.
-fn animate(
-    app: &mut App,
-    surface: tgk::SurfaceId,
-    stop: Instant,
-    draw: impl Fn(usize, usize, u32) -> u32,
-) {
-    let size = app.surface_size(surface).expect("a surface");
-    let mut number = 0;
-    while Instant::now() < stop {
-        let next = Instant::now() + Duration::from_millis(33);
-        let mut frame = FrameBuffer::new(size, PixelFormat::Rgba8, AlphaMode::Straight);
-        let pixels = frame.pixels_mut().as_chunks_mut::<4>().0.iter_mut();
-        for (place, pixel) in pixels.enumerate() {
-            let color = draw(place, size.width as usize, number) | 0xff00_0000;
-            *pixel = color.to_le_bytes();
-        }
-        frame.damage_mut().set_rect(PixelRect::from_size(size));
-        app.present(surface, FrameHandle::owned(frame))
-            .expect("presented");
-        run_until(app, next);
-        number += 1;
-    }
-}
-
 /// Hashes `value` into a deterministic 24-bit RGB color.
 fn random_color(value: usize) -> u32 {
     let mixed = (value as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
@@ -2447,11 +2438,8 @@ fn random_color(value: usize) -> u32 {
 #[test]
 fn over_a_slow_link_motion_scales_down_and_is_refined_when_it_stops() {
     // Every pixel changes each frame; at full resolution each frame takes over 100 ms to send.
-    let run = over_a_slow_link(|app, surface, stop| {
-        animate(app, surface, stop, |place, _, number| {
-            random_color(place) ^ number.wrapping_mul(0x9e_3779)
-        });
-    });
+    let run =
+        over_a_slow_link(|place, _, number| random_color(place) ^ number.wrapping_mul(0x9e_3779));
     assert!(run.moving >= 10.0, "{run:?}");
     assert!(run.scaled >= run.moving / 2.0, "{run:?}");
     assert!(run.lost == 0.0, "{run:?}");
@@ -2461,11 +2449,8 @@ fn over_a_slow_link_motion_scales_down_and_is_refined_when_it_stops() {
 #[test]
 fn over_a_slow_link_what_scrolls_stays_sharp() {
     // Scroll the same noise by 5 rows per frame so most pixels are already in the terminal.
-    let run = over_a_slow_link(|app, surface, stop| {
-        animate(app, surface, stop, |place, width, number| {
-            random_color(place + width * 5 * number as usize)
-        });
-    });
+    let run =
+        over_a_slow_link(|place, width, number| random_color(place + width * 5 * number as usize));
     assert!(run.moving >= 10.0, "{run:?}");
     assert!(run.scaled <= 3.0, "{run:?}");
     assert!(run.lost == 0.0, "{run:?}");

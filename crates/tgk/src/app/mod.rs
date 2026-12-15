@@ -1589,6 +1589,7 @@ impl App {
         // Updates made before a frame was submitted wait briefly for that frame so text and pixels
         // land together.
         let mut chrome = self.chrome.is_stale() && self.chrome_wait(now).is_none();
+        let mut encoded = false;
         for index in 0..self.surfaces.len() {
             if !self.placed(&self.surfaces[index]) {
                 continue;
@@ -1661,6 +1662,13 @@ impl App {
             self.surfaces[index]
                 .presenter
                 .on_submitted(sent.seq, submitted);
+            encoded = true;
+        }
+        if encoded {
+            let busy = now.elapsed();
+            for surface in &mut self.surfaces {
+                surface.presenter.on_busy(busy);
+            }
         }
         if chrome {
             self.write_chrome()?;
