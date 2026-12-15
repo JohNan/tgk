@@ -58,6 +58,13 @@ undocumented_unsafe_blocks = "deny"
 # Allowed in tests via clippy.toml.
 unwrap_used = "deny"
 
+# Optimize compression crates in dev builds; tests compress and decompress many images.
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+
+[profile.dev.package.adler2]
+opt-level = 3
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

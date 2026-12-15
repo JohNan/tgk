@@ -111,8 +111,51 @@ pub struct Graphics {
     pub temp_file: Transport,
     /// Regular file transport (`t=f`).
     pub file: Transport,
-    /// Result of a Kitty graphics feature query (`a=q,e=…`, kitty 0.50+).
-    pub features: Option<FeatureReply>,
+    /// Supported ways to update images already stored in the terminal.
+    pub updates: ImageUpdates,
+    /// Actions and keys reported by Kitty graphics feature queries (`a=q,e=…`; kitty 0.50+ and
+    /// iTerm2 3.7.10+). Empty if the terminal does not answer feature queries.
+    pub features: Vec<FeatureReply>,
+}
+
+/// Supported image formats and in-place update commands that avoid resending full images.
+///
+/// The probe tests each command on a tiny undisplayed image because terminals without a feature
+/// often ignore the command silently instead of returning an error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each bool reflects an independent feature"
+)]
+pub struct ImageUpdates {
+    /// Supports PNG uploads (`f=100`), including palette-indexed PNGs.
+    pub png: bool,
+    /// Supports overwriting part of a stored image (`a=f,r=1`).
+    pub edits: bool,
+    /// Supports overwriting part of a stored image with PNG data (`a=f,r=1,f=100`).
+    pub png_edits: bool,
+    /// Supports copying regions between frames of an image (`a=f`, then `a=c`).
+    pub copies: bool,
+}
+
+impl ImageUpdates {
+    /// All image update features supported (as in Ghostty 1.4 and kitty).
+    pub const ALL: Self = Self {
+        png: true,
+        edits: true,
+        png_edits: true,
+        copies: true,
+    };
+
+    fn named(self) -> [(&'static str, bool); 4] {
+        [
+            ("PNG", self.png),
+            ("partial edits", self.edits),
+            ("PNG edits", self.png_edits),
+            ("copies", self.copies),
+        ]
+    }
 }
 
 impl Graphics {
@@ -428,10 +471,34 @@ impl Capabilities {
     }
 
     /// Returns `true` if the terminal renders images placed below cell backgrounds
-    /// (`z < -1_073_741_824`). Currently `false` in cmux.
+    /// (`z < -1_073_741_824`).
+    ///
+    /// Currently `false` in cmux. Over SSH, where cmux's environment variable is not forwarded,
+    /// this also returns `false` for anything built on Ghostty 1.3 or older (including cmux).
     #[must_use]
     pub fn draws_below_cell_backgrounds(&self) -> bool {
-        self.ghostty_app() != Some(GhosttyApp::Cmux)
+        match self.ghostty_app() {
+            Some(app) => app != GhosttyApp::Cmux,
+            None => !(self.environment.ssh && self.is_built_on_old_ghostty()),
+        }
+    }
+
+    /// Returns `true` if the terminal keeps showing an existing image until a chunked replacement
+    /// with the same ID finishes uploading.
+    ///
+    /// Other terminals may clear the old image as soon as the first chunk arrives. Currently `true`
+    /// for cmux and Ghostty 1.3 or older (Ghostty 1.4 clears the old image immediately).
+    #[must_use]
+    pub fn replaces_images_atomically(&self) -> bool {
+        self.is_built_on_old_ghostty()
+    }
+
+    /// Returns `true` for Ghostty 1.3 or older and apps built on it, such as cmux.
+    ///
+    /// Because those apps can report any version, this checks what they all lack: editing part of
+    /// an image.
+    fn is_built_on_old_ghostty(&self) -> bool {
+        self.names("ghostty") && !self.graphics.updates.edits
     }
 
     /// Returns the light/dark color scheme that rendered content should match.
@@ -568,19 +635,19 @@ impl Graphics {
                 ("detail", Json::from(detail)),
             ])
         };
-        let features = self.features.as_ref().map(|features| {
-            let keys = features
+        let features = Json::array(self.features.iter().map(|feature| {
+            let keys = feature
                 .keys
                 .iter()
                 .map(|(key, value)| (char::from(*key).to_string(), Json::from(value.as_str())));
             Json::object([
                 (
                     "action",
-                    Json::from(char::from(features.action.code()).to_string()),
+                    Json::from(char::from(feature.action.code()).to_string()),
                 ),
                 ("keys", Json::Object(keys.collect())),
             ])
-        });
+        }));
         Json::object([
             ("supported", Json::from(self.is_supported())),
             ("local", Json::from(self.is_local())),
@@ -593,7 +660,16 @@ impl Graphics {
                     ("inline", transport(&self.inline)),
                 ]),
             ),
-            ("feature_queries", Json::from(features)),
+            (
+                "updates",
+                Json::object([
+                    ("png", self.updates.png),
+                    ("edits", self.updates.edits),
+                    ("png_edits", self.updates.png_edits),
+                    ("copies", self.updates.copies),
+                ]),
+            ),
+            ("feature_queries", features),
         ])
     }
 }
@@ -648,6 +724,15 @@ fn mode_state_name(state: ModeState) -> &'static str {
         ModeState::PermanentlySet => "permanently set",
         ModeState::PermanentlyReset => "permanently reset",
     }
+}
+
+fn check_mark(supported: Option<bool>) -> (Tone, String) {
+    let (tone, mark) = match supported {
+        Some(true) => (Tone::Good, "✓"),
+        Some(false) => (Tone::Bad, "✗"),
+        None => (Tone::Plain, "?"),
+    };
+    (tone, mark.to_owned())
 }
 
 fn tty_source_name(source: TtySource) -> &'static str {
@@ -838,15 +923,26 @@ impl Capabilities {
                 [(transport.tone(), transport.to_string())],
             );
         }
-        let features = match &graphics.features {
-            Some(features) => {
-                let mut keys = String::new();
-                for (key, value) in &features.keys {
-                    let _ = write!(keys, " {}={value}", char::from(*key));
-                }
-                format!("supported (a={}{keys})", char::from(features.action.code()))
+        let mut updates = Vec::new();
+        for (name, works) in graphics.updates.named() {
+            let separator = if updates.is_empty() { "" } else { ", " };
+            updates.push((Tone::Plain, format!("{separator}{name} ")));
+            updates.push(check_mark(Some(works)));
+        }
+        report.line("  image updates", updates);
+        let mut features = String::new();
+        for feature in &graphics.features {
+            let separator = if features.is_empty() { "" } else { ", " };
+            let action = char::from(feature.action.code());
+            let _ = write!(features, "{separator}a={action}");
+            for (key, value) in &feature.keys {
+                let _ = write!(features, " {}={value}", char::from(*key));
             }
-            None => "not supported".to_owned(),
+        }
+        let features = if features.is_empty() {
+            "not supported".to_owned()
+        } else {
+            format!("supported ({features})")
         };
         report.plain_line("  feature queries", &features);
     }
@@ -855,15 +951,10 @@ impl Capabilities {
         for (index, chunk) in self.modes.chunks(3).enumerate() {
             let mut value = Vec::new();
             for (mode, state) in chunk {
-                let (tone, mark) = match state {
-                    Some(state) if state.is_recognized() => (Tone::Good, "✓"),
-                    Some(_) => (Tone::Bad, "✗"),
-                    None => (Tone::Plain, "?"),
-                };
                 let separator = if value.is_empty() { "" } else { ", " };
                 let name = format!("{separator}{} ({mode}) ", mode_name(*mode));
                 value.push((Tone::Plain, name));
-                value.push((tone, mark.to_owned()));
+                value.push(check_mark(state.map(ModeState::is_recognized)));
             }
             report.line(if index == 0 { "Modes" } else { "" }, value);
         }
@@ -995,7 +1086,8 @@ mod tests {
                 shared_memory: Transport::Works,
                 temp_file: Transport::Works,
                 file: Transport::Works,
-                features: None,
+                updates: ImageUpdates::ALL,
+                features: Vec::new(),
             },
             modes: PROBED_MODES
                 .iter()
@@ -1136,7 +1228,8 @@ mod tests {
             shared_memory: Transport::Unknown,
             temp_file: Transport::NotTried("no temporary directory".into()),
             file: Transport::Unknown,
-            features: None,
+            updates: ImageUpdates::default(),
+            features: Vec::new(),
         };
         capabilities.modes = PROBED_MODES.iter().map(|(mode, _)| (*mode, None)).collect();
         capabilities.keyboard = None;
@@ -1235,6 +1328,7 @@ mod tests {
   [label:temporary file]  [good:works]
   [label:file]            [good:works]
   [label:inline]          [good:works]
+  [label:image updates]   PNG [good:✓], partial edits [good:✓], PNG edits [good:✓], copies [good:✓]
   [label:feature queries] not supported
 [label:Modes]             pixel mouse (1016) [good:✓], synchronized output (2026) [good:✓], in-band resize (2048) [good:✓]
                   color-scheme reports (2031) [good:✓], visibility reports (2033) [good:✓], focus reports (1004) [good:✓]
@@ -1251,10 +1345,16 @@ mod tests {
         capabilities.graphics.shared_memory = Transport::Failed("EBADF".into());
         capabilities.graphics.temp_file = Transport::NoReply;
         capabilities.graphics.file = Transport::NotTried("no temporary directory".into());
+        capabilities.graphics.updates = ImageUpdates {
+            png: true,
+            ..ImageUpdates::default()
+        };
         capabilities.modes[0].1 = Some(ModeState::NotRecognized);
         capabilities.modes[1].1 = None;
         let report = toned(&capabilities.report());
         for line in [
+            "\n  [label:image updates]   PNG [good:✓], partial edits [bad:✗], PNG edits [bad:✗], \
+             copies [bad:✗]\n",
             "\n                  [bad:terminal did not respond in time] — the rest of this \
              report may be incomplete\n",
             "\n  [label:shared memory]   [bad:failed (EBADF)]\n",
@@ -1291,17 +1391,27 @@ mod tests {
     #[test]
     fn json() {
         let mut capabilities = ghostty();
-        capabilities.graphics.features = Some(FeatureReply {
-            action: Action::Frame,
-            keys: vec![(b'r', "1".into())],
-        });
+        let feature = |action, key: u8, value: &str| FeatureReply {
+            action,
+            keys: vec![(key, value.into())],
+        };
+        capabilities.graphics.features = vec![
+            feature(Action::TransmitAndDisplay, b'f', "100"),
+            feature(Action::Frame, b'r', "1"),
+        ];
+        let report = capabilities.to_string();
+        assert!(
+            report.contains("\n  feature queries supported (a=T f=100, a=f r=1)\n"),
+            "{report}"
+        );
         let json = capabilities.to_json().to_string();
         for part in [
             r#""identity":{"name":"ghostty","version":"1.4.0"}"#,
             r#""ghostty_app":null"#,
             r#""device_attributes":[62,22,52]"#,
             r#""shared_memory":{"status":"works","detail":null}"#,
-            r#""feature_queries":{"action":"f","keys":{"r":"1"}}"#,
+            r#""updates":{"png":true,"edits":true,"png_edits":true,"copies":true}"#,
+            r#""feature_queries":[{"action":"T","keys":{"f":"100"}},{"action":"f","keys":{"r":"1"}}]"#,
             r#"{"mode":2026,"name":"synchronized output","state":"reset"}"#,
             r#""keyboard":{"supported_flags":31,"current_flags":0}"#,
             r#""extended_cursor_reports":true"#,
@@ -1344,6 +1454,29 @@ mod tests {
             version: Some("0.51.1".into()),
         });
         assert!(capabilities.draws_below_cell_backgrounds());
+    }
+
+    #[test]
+    fn over_ssh_cmux_is_known_by_what_it_lacks() {
+        let mut capabilities = ghostty();
+        capabilities.environment.ssh = true;
+        capabilities.graphics.updates = ImageUpdates::ALL;
+        assert!(capabilities.draws_below_cell_backgrounds());
+        assert!(!capabilities.replaces_images_atomically());
+        capabilities.graphics.updates = ImageUpdates::default();
+        assert!(!capabilities.draws_below_cell_backgrounds());
+        assert!(capabilities.replaces_images_atomically());
+        // Locally, cmux is identified by its environment variable instead.
+        capabilities.environment.ssh = false;
+        assert!(capabilities.draws_below_cell_backgrounds());
+        // iTerm2 also lacks partial edits, but still draws images below cell backgrounds.
+        capabilities.environment.ssh = true;
+        capabilities.version = Some(TerminalVersion {
+            name: "iTerm2".into(),
+            version: Some("3.7.10".into()),
+        });
+        assert!(capabilities.draws_below_cell_backgrounds());
+        assert!(!capabilities.replaces_images_atomically());
     }
 
     #[test]

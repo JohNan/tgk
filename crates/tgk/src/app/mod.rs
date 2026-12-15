@@ -69,9 +69,12 @@ const MAX_CLIPBOARD: usize = 1 << 20;
 /// background colors.
 const BACKGROUNDS: i32 = i32::MIN / 2;
 
+/// Stacking order for fullscreen surfaces so chrome dialogs and menus render on top.
+const BEHIND_TEXT: i32 = BACKGROUNDS - 1;
+
 /// Stacking order for the toolbar bitmap so opaque chrome cells cover it while transparent cells
 /// let it show through.
-const TOOLBAR_Z: i32 = BACKGROUNDS - 1;
+const TOOLBAR_Z: i32 = BEHIND_TEXT;
 
 /// Reserved internal surface ID for the toolbar bitmap (never exposed to callers).
 const TOOLBAR: SurfaceId = SurfaceId(0);
@@ -83,8 +86,10 @@ const CHROME_WAIT: Duration = Duration::from_millis(50);
 /// Internal events funneled from background threads into the main [`App`] event loop.
 #[derive(Debug)]
 pub(crate) enum EngineEvent {
-    /// Terminal input, replies, resizes, signals, and writer completions.
-    Term(TermEvent),
+    /// Terminal input, replies, resizes, signals, and writer completions, paired with their
+    /// arrival time. Timestamped on the source thread because the event loop may be busy encoding
+    /// a frame.
+    Term(TermEvent, Instant),
     /// Event from a surface's renderer, tagged with its generation so stale events from a
     /// replaced renderer are ignored.
     Renderer(SurfaceId, u32, RendererEvent),
@@ -105,7 +110,7 @@ impl fmt::Display for RendererId {
 
 impl From<TermEvent> for EngineEvent {
     fn from(event: TermEvent) -> Self {
-        Self::Term(event)
+        Self::Term(event, Instant::now())
     }
 }
 
@@ -294,6 +299,8 @@ impl From<PresentError> for AppError {
 /// Tracks what an in-flight terminal fence (`DA1` query) belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Fence {
+    /// Start of a frame on a live surface, answered as soon as the terminal reaches it.
+    Start(SurfaceId, u64),
     /// A presented frame on a live surface.
     Frame(SurfaceId, u64),
     /// A frame whose surface was already removed.
@@ -795,12 +802,7 @@ impl App {
         } else {
             Anchoring::Cells
         };
-        let scaling = scales(
-            anchoring,
-            transport,
-            self.options.dynamic_resolution,
-            options.live,
-        );
+        let capabilities = self.capabilities();
         Config {
             transport,
             tile_size: self.options.tile_size,
@@ -810,12 +812,18 @@ impl App {
             max_fps: self.options.max_fps,
             credits: self.options.credits,
             scale: ScaleConfig {
-                enabled: scaling,
+                enabled: match self.options.dynamic_resolution {
+                    DynamicResolution::On => true,
+                    DynamicResolution::Off => false,
+                    DynamicResolution::Auto => options.live,
+                },
                 min_scale: self.options.min_scale,
                 prefer: self.options.prefer,
             },
             anchoring,
             acknowledged: !embedded,
+            updates: capabilities.graphics.updates,
+            atomic: capabilities.replaces_images_atomically(),
             framing: self.framing,
             color_correction: self.color_correction(),
             ..Config::default()
@@ -916,7 +924,7 @@ impl App {
                 return Ok(Wait::Expired);
             }
             if let Ok(event) = self.receiver.recv_timeout(deadline - now) {
-                self.handle(event, Instant::now())?;
+                self.handle(event)?;
             }
         }
     }
@@ -1458,14 +1466,13 @@ impl App {
                 None => self.receiver.recv().ok(),
             };
             if let Some(event) = event {
-                let now = Instant::now();
-                self.handle(event, now)?;
+                self.handle(event)?;
                 // Drain queued events in a batch so frame coalescing picks the latest frame.
                 for _ in 0..DRAIN_LEN {
                     let Ok(event) = self.receiver.try_recv() else {
                         break;
                     };
-                    self.handle(event, now)?;
+                    self.handle(event)?;
                 }
             }
         }
@@ -1501,7 +1508,7 @@ impl App {
                 .receiver
                 .recv_timeout(wake.saturating_duration_since(now))
             {
-                self.handle(event, Instant::now())?;
+                self.handle(event)?;
             }
         }
     }
@@ -1540,6 +1547,25 @@ impl App {
             .min()
     }
 
+    /// Allows small-change overlay images on terminals that cannot edit images in place, unless an
+    /// overlay could slip between this surface and overlapping surfaces or custom-stacked content.
+    fn update_overlays(&mut self) {
+        for index in 0..self.surfaces.len() {
+            let surface = &self.surfaces[index];
+            let mut others = self.surfaces.iter().filter(|other| {
+                other.id != surface.id
+                    && !other.ended
+                    && !matches!(other.mode, DisplayMode::Embedded { .. })
+            });
+            let alone = others.all(|other| !surface.pixel_rect().intersects(other.pixel_rect()));
+            let stacking = surface.options.z_index;
+            let usual = stacking.is_none_or(|z_index| z_index == BEHIND_TEXT);
+            self.surfaces[index]
+                .presenter
+                .allow_overlays(usual && alone);
+        }
+    }
+
     fn on_deadlines(&mut self, now: Instant) {
         if self.copying.is_some_and(|(_, until)| until <= now) {
             self.copying = None;
@@ -1558,6 +1584,7 @@ impl App {
             return Ok(());
         }
         self.update_chrome(now)?;
+        self.update_overlays();
         // Bundle chrome cell updates with the first due surface frame in one synchronized update.
         // Updates made before a frame was submitted wait briefly for that frame so text and pixels
         // land together.
@@ -1630,6 +1657,10 @@ impl App {
             self.rename_placeholders(index, &mut batch);
             let fence = fence(&mut self.fences, &mut batch, id, &sent, self.framing);
             self.submit_carrying(batch, fence)?;
+            let submitted = Instant::now();
+            self.surfaces[index]
+                .presenter
+                .on_submitted(sent.seq, submitted);
         }
         if chrome {
             self.write_chrome()?;
@@ -1705,7 +1736,7 @@ impl App {
             .filter(|surface| !surface.ended)
             .map(|surface| {
                 let presenter = &surface.presenter;
-                (presenter.batch_len(), presenter.max_in_flight())
+                (presenter.batch_len(), presenter.max_queued())
             })
             .collect();
         // Reserve largest buffers first so they can also satisfy smaller surfaces.
@@ -1790,9 +1821,9 @@ impl App {
         Ok(())
     }
 
-    fn handle(&mut self, event: EngineEvent, now: Instant) -> Result<(), AppError> {
+    fn handle(&mut self, event: EngineEvent) -> Result<(), AppError> {
         match event {
-            EngineEvent::Term(event) => self.handle_term(event, now),
+            EngineEvent::Term(event, at) => self.handle_term(event, at),
             EngineEvent::Renderer(id, generation, event) => {
                 // Drop stale events from renderers that have already been replaced.
                 if self
@@ -2107,6 +2138,11 @@ impl App {
                         if let Some(trace) = &mut self.trace {
                             trace.flight(id.0, seq, now.checked_sub(rtt).unwrap_or(now), now);
                         }
+                    }
+                }
+                Some(Fence::Start(id, seq)) => {
+                    if let Ok(surface) = self.surface_mut(id) {
+                        surface.presenter.on_reached(seq, now);
                     }
                 }
                 Some(Fence::Orphan | Fence::Image(_)) | None => {}
@@ -2489,8 +2525,8 @@ impl App {
         self.leave_cursor_below(&[surface])
     }
 
-    /// Emits finalization commands for surface `index` (consolidate for inline, delete for
-    /// fullscreen/region) and stops its renderer.
+    /// Emits finalization commands for surface `index` (consolidate for inline and embedded, delete
+    /// for fullscreen/region) and stops its renderer.
     fn write_end(&mut self, index: usize) -> Result<(), AppError> {
         let mut batch = self.batch();
         let surface = &mut self.surfaces[index];
@@ -2501,8 +2537,13 @@ impl App {
         if let Some(renderer) = surface.renderer.as_mut() {
             let _ = renderer.stop();
         }
+        // Inline frames may still be reduced-color or coarse and need a final exact pass.
+        // Non-inline embedded surfaces are already exact, and have no fence to signal when the
+        // terminal has finished reading another staged frame.
+        let inline = surface.presenter.transport() == Transport::Inline;
         match surface.mode {
-            DisplayMode::Inline { .. } => {
+            DisplayMode::Embedded { .. } if !inline => {}
+            DisplayMode::Inline { .. } | DisplayMode::Embedded { .. } => {
                 if let Some(sent) = surface.presenter.consolidate(&mut batch, Instant::now())? {
                     let fence = fence(
                         &mut self.fences,
@@ -2517,7 +2558,6 @@ impl App {
             DisplayMode::Fullscreen { .. } | DisplayMode::Region(_) => {
                 surface.presenter.delete_images(&mut batch);
             }
-            DisplayMode::Embedded { .. } => {}
         }
         self.submit(batch)
     }
@@ -2526,7 +2566,7 @@ impl App {
     fn finish(&mut self, surface: &mut Surface) {
         surface.presenter.finish();
         for fence in &mut self.fences {
-            if matches!(fence, Fence::Frame(id, _) if *id == surface.id) {
+            if matches!(fence, Fence::Start(id, _) | Fence::Frame(id, _) if *id == surface.id) {
                 *fence = Fence::Orphan;
             }
         }
@@ -2589,29 +2629,11 @@ impl App {
     }
 }
 
-/// Decides whether dynamic resolution scaling should be enabled for a surface.
-///
-/// Fixed placeholder text cannot switch image IDs cleanly, and re-uploading inline chunks under
-/// the same ID blanks the image mid-transfer, so dynamic scaling is disabled for that combination.
-fn scales(
-    anchoring: Anchoring,
-    transport: Transport,
-    dynamic: DynamicResolution,
-    live: bool,
-) -> bool {
-    !(anchoring == Anchoring::FixedText && transport == Transport::Inline)
-        && match dynamic {
-            DynamicResolution::On => true,
-            DynamicResolution::Off => false,
-            DynamicResolution::Auto => live,
-        }
-}
-
 /// Computes a surface's z-index: explicit override if set, below cell backgrounds for fullscreen
 /// surfaces (so chrome overlays render on top), or `0` otherwise.
 fn stacking(mode: DisplayMode, options: SurfaceOptions) -> i32 {
     options.z_index.unwrap_or(match mode {
-        DisplayMode::Fullscreen { .. } => BACKGROUNDS - 1,
+        DisplayMode::Fullscreen { .. } => BEHIND_TEXT,
         _ => 0,
     })
 }
@@ -2700,6 +2722,9 @@ fn fence(
     if !sent.fenced {
         return None;
     }
+    if sent.opened {
+        fences.push_back(Fence::Start(id, sent.seq));
+    }
     framing.write(batch, sequence::query_device_attributes);
     let fence = Fence::Frame(id, sent.seq);
     fences.push_back(fence);
@@ -2755,32 +2780,6 @@ mod tests {
         // Overlay at cols 299..302 drops the trailing run past column 296 (no diacritic).
         let batch = written(&|at: CellPos| at.row == 1 && (299..302).contains(&at.col));
         assert_eq!(batch, [cells(0, 0..299), cells(1, 0..310)].concat());
-    }
-
-    #[test]
-    fn placeholder_text_that_stays_keeps_full_resolution_only_for_images_sent_inline() {
-        let on = DynamicResolution::On;
-        assert!(!scales(Anchoring::FixedText, Transport::Inline, on, true));
-        assert!(scales(
-            Anchoring::FixedText,
-            Transport::SharedMemory,
-            on,
-            true
-        ));
-        assert!(scales(Anchoring::FixedText, Transport::TempFile, on, true));
-        // Rewritable placeholder text can swap image IDs cleanly on resolution change.
-        assert!(scales(Anchoring::Text, Transport::Inline, on, true));
-        assert!(scales(Anchoring::Cells, Transport::Inline, on, false));
-        let auto = DynamicResolution::Auto;
-        assert!(!scales(Anchoring::Cells, Transport::Inline, auto, false));
-        assert!(scales(Anchoring::Cells, Transport::Inline, auto, true));
-        let off = DynamicResolution::Off;
-        assert!(!scales(
-            Anchoring::Cells,
-            Transport::SharedMemory,
-            off,
-            true
-        ));
     }
 
     #[test]

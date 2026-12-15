@@ -4,8 +4,8 @@ use std::num::NonZeroU32;
 
 use super::*;
 use crate::kitty::{
-    AnimationControl, Delete, FrameEdit, ImageId, Medium, Pixels, Placement as Place, PlacementId,
-    Put, Quiet, Transmit,
+    AnimationControl, Compose, Delete, FrameEdit, ImageId, Medium, Pixels, Placement as Place,
+    PlacementId, Put, Quiet, Transmit,
 };
 use crate::placeholder::Writer;
 
@@ -465,21 +465,27 @@ mod chunks {
     }
 
     #[test]
-    fn replacing_in_chunks_leaves_a_hole_until_the_end() {
-        let mut model = model();
-        show(&mut model, 3, 40, 30, &solid(40, 30, [5, 5, 5, 255]));
-        let rgba = big();
-        let mut out = Vec::new();
-        Transmit::new(id(3), Pixels::rgba(40, 30, Medium::Inline(&rgba)))
-            .display(Place::new().id(pid(1)).keep_cursor())
-            .quiet(Quiet::Silent)
-            .encode(&mut out);
-        let split = out.windows(2).position(|pair| pair == b"\x1b\\").unwrap() + 2;
-        model.feed(&out[..split]);
-        assert_eq!(draw(&model, 0, 0, 1, 1).pixels(), [0; 64]);
-        model.feed(&out[split..]);
-        assert_eq!(draw(&model, 0, 0, 1, 1).pixel(1, 2), [1, 2, 1, 255]);
-        assert_eq!(rules(&model), [Rule::ChunkedReplacement { id: 3 }]);
+    fn replacing_in_chunks_leaves_a_hole_until_the_end_in_most_terminals() {
+        let hole: &[_] = &[Rule::ChunkedReplacement { id: 3 }];
+        for (mut model, meanwhile, broken) in [
+            (model(), [0; 4], hole),
+            (model().keeping_replaced_images(), [5, 5, 5, 255], &[]),
+        ] {
+            show(&mut model, 3, 40, 30, &solid(40, 30, [5, 5, 5, 255]));
+            let rgba = big();
+            let mut out = Vec::new();
+            Transmit::new(id(3), Pixels::rgba(40, 30, Medium::Inline(&rgba)))
+                .display(Place::new().id(pid(1)).keep_cursor())
+                .quiet(Quiet::Silent)
+                .encode(&mut out);
+            let split = out.windows(2).position(|pair| pair == b"\x1b\\").unwrap() + 2;
+            model.feed(&out[..split]);
+            assert_eq!(draw(&model, 0, 0, 1, 1).pixels(), meanwhile.repeat(16));
+            model.feed(&out[split..]);
+            assert_eq!(draw(&model, 0, 0, 1, 1).pixel(1, 2), [1, 2, 1, 255]);
+            assert_eq!(model.images().len(), 1);
+            assert_eq!(rules(&model), broken);
+        }
     }
 }
 
@@ -1072,20 +1078,137 @@ mod frame_edits {
         assert_eq!(rules(&model), [Rule::UnknownImage { key: 'i', value: 2 }]);
     }
 
+    fn frame(number: u32) -> NonZeroU32 {
+        NonZeroU32::new(number).unwrap()
+    }
+
     #[test]
-    fn of_other_frames_are_not_modeled() {
+    fn of_other_frames_leave_the_picture_alone() {
         let mut model = model();
-        show(&mut model, 1, 1, 1, &pattern(1, 1, 0));
+        show(&mut model, 1, 2, 1, &pattern(2, 1, 0));
+        let red = [255, 0, 0, 255];
         feed(&mut model, |out| {
-            FrameEdit::new(id(1), Pixels::rgba(1, 1, Medium::Inline(&pattern(1, 1, 0))))
+            // Add frame 2 copied from the root with its second pixel red, and a blue frame 3 with
+            // its first pixel red.
+            let pixels = Pixels::rgba(1, 1, Medium::Inline(&red));
+            FrameEdit::new(id(1), pixels)
+                .base(frame(1))
+                .at(1, 0)
+                .encode(out);
+            FrameEdit::new(id(1), pixels)
+                .background(0x0000_ffff)
+                .encode(out);
+            // Paint frame 2's first pixel red as well.
+            FrameEdit::new(id(1), pixels).edit(frame(2)).encode(out);
+        });
+        assert_eq!(
+            model.take_replies(),
+            [
+                reply("i=1,r=2;OK"),
+                reply("i=1,r=3;OK"),
+                reply("i=1,r=2;OK")
+            ]
+            .concat()
+        );
+        let image = model.image(1).unwrap();
+        assert_eq!((image.frame_count(), image.version()), (3, 1));
+        assert_eq!(image.pixels(), pattern(2, 1, 0));
+        assert_eq!(image.frame(1), Some(image.pixels()));
+        assert_eq!(image.frame(2), Some(&[red, red].concat()[..]));
+        assert_eq!(image.frame(3), Some(&[red, [0, 0, 255, 255]].concat()[..]));
+        assert_eq!((image.frame(0), image.frame(4)), (None, None));
+        feed(&mut model, |out| {
+            let pixels = Pixels::rgba(1, 1, Medium::Inline(&red));
+            FrameEdit::new(id(1), pixels).base(frame(9)).encode(out);
+        });
+        assert_eq!(
+            model.take_replies(),
+            reply("i=1,r=4;EINVAL:no such base frame")
+        );
+        assert_clean(&model);
+        feed(&mut model, |out| AnimationControl::new(id(1)).encode(out));
+        assert!(matches!(rules(&model)[..], [Rule::Unsupported { .. }]));
+    }
+
+    #[test]
+    fn copies_between_frames_move_pixels() {
+        let mut model = model();
+        show(&mut model, 1, 4, 4, &pattern(4, 4, 0));
+        feed(&mut model, |out| {
+            let pixels = Pixels::rgba(1, 1, Medium::Inline(&[9, 9, 9, 255]));
+            FrameEdit::new(id(1), pixels).base(frame(1)).encode(out);
+            // Scroll up one row by copying through frame 2 and back into the root frame.
+            Compose::new(id(1), frame(1), frame(2))
+                .size(4, 3)
+                .from(0, 1)
+                .overwrite()
+                .encode(out);
+            Compose::new(id(1), frame(2), frame(1))
+                .overwrite()
                 .encode(out);
         });
-        feed(&mut model, |out| AnimationControl::new(id(1)).encode(out));
-        assert!(matches!(
-            rules(&model)[..],
-            [Rule::Unsupported { .. }, Rule::Unsupported { .. }]
-        ));
-        assert_eq!(model.image(1).unwrap().version(), 1);
+        assert_eq!(
+            model.take_replies(),
+            [reply("i=1,r=2;OK"), reply("i=1;OK"), reply("i=1;OK")].concat()
+        );
+        let image = model.image(1).unwrap();
+        let mut scrolled = pattern(4, 4, 0)[16..].to_vec();
+        scrolled.extend_from_slice(&pattern(4, 4, 0)[48..]);
+        assert_eq!(image.pixels(), scrolled);
+        assert_eq!(image.version(), 2, "the root changed once");
+        assert_clean(&model);
+    }
+
+    #[test]
+    fn copies_blend_unless_told_to_overwrite() {
+        let mut model = model();
+        show(&mut model, 1, 1, 1, &[100, 0, 0, 255]);
+        for (overwrite, expected) in [(false, [150, 0, 0, 255]), (true, [200, 0, 0, 128])] {
+            feed(&mut model, |out| {
+                let pixels = Pixels::rgba(1, 1, Medium::Inline(&[200, 0, 0, 128]));
+                FrameEdit::new(id(1), pixels).edit(frame(2)).encode(out);
+                let copy = Compose::new(id(1), frame(2), frame(1));
+                if overwrite { copy.overwrite() } else { copy }.encode(out);
+            });
+            let image = model.image(1).unwrap();
+            if overwrite {
+                assert_eq!(image.pixels(), image.frame(2).unwrap());
+            } else {
+                assert_eq!(image.pixels(), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn copies_out_of_bounds_or_onto_themselves_are_refused() {
+        let mut model = model();
+        show(&mut model, 1, 4, 4, &pattern(4, 4, 0));
+        let mut refused = |copy: Compose, error: &str| {
+            feed(&mut model, |out| copy.encode(out));
+            assert_eq!(model.take_replies(), reply(&format!("i=1;{error}")));
+        };
+        let within = |width, height| Compose::new(id(1), frame(1), frame(1)).size(width, height);
+        let overlap = "EINVAL:source and destination rectangles overlap";
+        refused(within(4, 3).from(0, 1), overlap);
+        refused(within(2, 2).from(1, 1), overlap);
+        refused(within(4, 2).from(0, 2).overwrite(), "OK");
+        refused(
+            within(4, 2).from(0, 3),
+            "EINVAL:source rectangle out of bounds",
+        );
+        refused(
+            within(2, 2).to(3, 0),
+            "EINVAL:destination rectangle out of bounds",
+        );
+        refused(
+            Compose::new(id(1), frame(1), frame(2)),
+            "ENOENT:no such destination frame",
+        );
+        refused(
+            Compose::new(id(1), frame(2), frame(1)),
+            "ENOENT:no such source frame",
+        );
+        assert_clean(&model);
     }
 
     #[test]
@@ -1110,8 +1233,18 @@ mod frame_edits {
         show(&mut model, 1, 1, 1, &pattern(1, 1, 0));
         model.feed(b"\x1b[?2026h");
         edit(&mut model, 1, 1, 1, (0, 0), &pattern(1, 1, 5));
-        model.feed(b"\x1b[?2026l");
         assert_eq!(rules(&model), [Rule::FrameEditInSynchronizedUpdate]);
+        // Editing a hidden frame is allowed; copying it onto the displayed root frame is not.
+        feed(&mut model, |out| {
+            let pixels = Pixels::rgba(1, 1, Medium::Inline(&[1, 2, 3, 255]));
+            FrameEdit::new(id(1), pixels).encode(out);
+        });
+        assert_eq!(model.violations().len(), 1);
+        feed(&mut model, |out| {
+            Compose::new(id(1), frame(2), frame(1)).encode(out);
+        });
+        model.feed(b"\x1b[?2026l");
+        assert_eq!(model.violations().len(), 2);
     }
 }
 
@@ -1711,11 +1844,14 @@ mod passthrough {
     fn behind_tmux_only_wrapped_graphics_reach_the_terminal() {
         let mut model = model().behind_tmux();
         let rgba = pattern(8, 4, 3);
-        // A probe's plain query, as it asks whatever reads it: tmux leaves it unanswered.
+        // Before the first DA1 query, a probe cannot know it is inside tmux, so unwrapped queries
+        // and test commands are allowed and ignored by tmux.
         model.feed(b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\");
+        model.feed(b"\x1b_Gi=32,s=1,v=1,a=t,f=24;AAAA\x1b\\");
         assert_clean(&model);
         assert_eq!(model.replies(), b"");
-        // A plain command is lost.
+        model.feed(b"\x1b[c");
+        // After DA1, unwrapped graphics commands are flagged and dropped.
         feed(&mut model, |out| {
             Transmit::new(id(4), Pixels::rgba(8, 4, Medium::Inline(&rgba))).encode(out);
         });

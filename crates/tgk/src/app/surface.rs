@@ -108,7 +108,7 @@ impl SurfaceOptions {
     /// color cover the surface.
     #[must_use]
     pub fn behind_text(self) -> Self {
-        self.z_index(super::BACKGROUNDS - 1)
+        self.z_index(super::BEHIND_TEXT)
     }
 
     /// Enables or disables mouse and keyboard input routing for this surface.

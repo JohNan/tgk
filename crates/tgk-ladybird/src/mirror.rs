@@ -25,10 +25,10 @@ struct Stale {
 
 impl Stale {
     fn add(&mut self, rect: PixelRect) {
-        if rect.is_empty() || self.rects.iter().any(|stale| covers(*stale, rect)) {
+        if rect.is_empty() || self.rects.iter().any(|stale| stale.covers(rect)) {
             return;
         }
-        self.rects.retain(|stale| !covers(rect, *stale));
+        self.rects.retain(|stale| !rect.covers(*stale));
         self.rects.push(rect);
         if self.rects.len() > MAX_RECTS {
             let bounds = self
@@ -46,13 +46,6 @@ impl Stale {
         self.rects.clear();
         self.add(PixelRect::from_size(size));
     }
-}
-
-fn covers(outer: PixelRect, inner: PixelRect) -> bool {
-    outer.x <= inner.x
-        && outer.y <= inner.y
-        && outer.right() >= inner.right()
-        && outer.bottom() >= inner.bottom()
 }
 
 struct Entry {

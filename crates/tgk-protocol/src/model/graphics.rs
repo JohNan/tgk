@@ -77,7 +77,7 @@ impl<M: Media> Model<M> {
         };
         let control = body.split(|&byte| byte == b';').next().unwrap_or_default();
         let query = Command::parse(control).is_ok_and(|command| command.letter(b'a') == Some(b'q'));
-        if !query {
+        if !query && self.identified {
             self.control.clear();
             self.control
                 .extend_from_slice(&control[..control.len().min(80)]);
@@ -153,11 +153,9 @@ impl<M: Media> Model<M> {
             b'f' => self.begin(command, Purpose::Edit, data),
             b'p' => self.put(&command),
             b'd' => self.delete(&command),
-            b'a' => self.violate(Rule::Unsupported {
-                feature: "animation control (a=a)",
-            }),
+            b'c' => self.compose(&command),
             _ => self.violate(Rule::Unsupported {
-                feature: "composing frames (a=c)",
+                feature: "animation control (a=a)",
             }),
         }
     }
@@ -223,7 +221,9 @@ impl<M: Media> Model<M> {
                 if number != 0 {
                     self.violate(Rule::PileUp);
                     assigned = self.screen().store.free_id();
-                } else if let Some(index) = self.screen().store.find(id) {
+                } else if let Some(index) = self.screen().store.find(id)
+                    && !self.keeps_replaced
+                {
                     // Reusing an image id immediately deletes the previous image and its placements.
                     if chunked {
                         self.violate(Rule::ChunkedReplacement { id });
@@ -250,17 +250,13 @@ impl<M: Media> Model<M> {
                     let keys = ReplyKeys::of(&command);
                     return self.reply(keys, command.quiet(), Err(NOT_FOUND));
                 };
-                if command.get(b'r') != 1 {
-                    return self.violate(Rule::Unsupported {
-                        feature: "animation frames (a=f without r=1)",
-                    });
-                }
-                if self.snapshot.is_some() {
+                if self.snapshot.is_some() && command.get(b'r') == 1 {
                     self.violate(Rule::FrameEditInSynchronizedUpdate);
                 }
                 let image = &self.screen().store.images[index];
                 let (rgb, image_id) = (image.rgb, image.id);
-                if rgb && command.get(b'f') != 24 {
+                // PNG edits are checked for translucent pixels once decoded.
+                if rgb && !matches!(command.get(b'f'), 24 | 100) {
                     self.violate(Rule::RgbaEditOfRgbImage { id: image_id });
                 }
                 assigned = image_id;
@@ -318,13 +314,19 @@ impl<M: Media> Model<M> {
                     width: pixels.width,
                     height: pixels.height,
                     rgba: Arc::new(pixels.rgba),
+                    frames: Vec::new(),
                     rgb: pixels.rgb,
                     transient: command.get(b'N') & 1 == 1,
                     version: 1,
                     placements: Vec::new(),
                 };
                 let store = &mut self.screen_mut().store;
-                let index = slot.map_or(store.images.len(), |slot| slot.min(store.images.len()));
+                // Remove any previous image kept visible until this replacement finished.
+                let replaced = store.find(id).inspect(|&index| {
+                    store.images.remove(index);
+                });
+                let slot = slot.or(replaced).unwrap_or(usize::MAX);
+                let index = slot.min(store.images.len());
                 store.images.insert(index, image);
                 self.reply(keys, quiet, Ok(()));
                 let placed = command.action() == b'T' && self.place(&command, index);
@@ -334,8 +336,14 @@ impl<M: Media> Model<M> {
                 }
             }
             Purpose::Edit => {
-                keys.frame = 1;
-                let result = pixels.and_then(|pixels| self.edit(&command, id, &pixels));
+                let frames = self.image(id).map_or(0, Image::frame_count);
+                // Omitting `r=` or naming a nonexistent frame appends a new frame.
+                let frame = match usize_from(command.get(b'r')) {
+                    number if (1..=frames).contains(&number) => number,
+                    _ => frames + 1,
+                };
+                keys.frame = u32::try_from(frame).unwrap_or(u32::MAX);
+                let result = pixels.and_then(|pixels| self.edit(&command, id, frame, &pixels));
                 self.reply(keys, quiet, result);
             }
         }
@@ -477,7 +485,23 @@ impl<M: Media> Model<M> {
         })
     }
 
-    fn edit(&mut self, command: &Command, id: u32, patch: &Pixels) -> Result<(), Failure> {
+    /// Writes `patch` onto 1-based frame `number` of image `id`, adding the frame if it is new.
+    fn edit(
+        &mut self,
+        command: &Command,
+        id: u32,
+        number: usize,
+        patch: &Pixels,
+    ) -> Result<(), Failure> {
+        let translucent = patch
+            .rgba
+            .iter()
+            .skip(3)
+            .step_by(4)
+            .any(|&alpha| alpha != 255);
+        if translucent && command.get(b'f') == 100 && self.image(id).is_some_and(Image::is_rgb) {
+            self.violate(Rule::RgbaEditOfRgbImage { id });
+        }
         let store = &mut self.screen_mut().store;
         let image = store
             .find(id)
@@ -486,45 +510,58 @@ impl<M: Media> Model<M> {
         if patch.width > image.width || patch.height > image.height {
             return Err(("EINVAL", "frame larger than the image"));
         }
+        if number > image.frame_count() {
+            // Initialize new frames as a copy of base frame `c`, or fill them with color `Y`.
+            let base = match usize_from(command.get(b'c')) {
+                0 => {
+                    let pixels = usize_from(image.width) * usize_from(image.height);
+                    command.get(b'Y').to_be_bytes().repeat(pixels)
+                }
+                base => image
+                    .frame(base)
+                    .ok_or(("EINVAL", "no such base frame"))?
+                    .to_vec(),
+            };
+            image.frames.push(Arc::new(base));
+        }
         // RGB patches are opaque so they replace directly; RGBA patches blend unless `X=1`.
         let replace = command.get(b'X') == 1 || patch.rgb;
         let (x, y) = (command.get(b'x'), command.get(b'y'));
         let (image_width, image_height) = (image.width, image.height);
-        let rgba = Arc::make_mut(&mut image.rgba);
-        let row_len = usize_from(image_width) * 4;
-        for (row, source) in patch
-            .rgba
-            .chunks_exact(usize_from(patch.width) * 4)
-            .enumerate()
-        {
-            let Some(target_y) = u32::try_from(row)
-                .ok()
-                .and_then(|row| y.checked_add(row))
-                .filter(|&target_y| target_y < image_height)
-            else {
-                break;
-            };
-            if x >= image_width {
-                break;
-            }
-            let columns = usize_from((image_width - x).min(patch.width));
-            let start = usize_from(target_y) * row_len + usize_from(x) * 4;
-            let target = &mut rgba[start..start + columns * 4];
-            if replace {
-                target.copy_from_slice(&source[..columns * 4]);
-            } else {
-                for (target, source) in target
-                    .as_chunks_mut::<4>()
-                    .0
-                    .iter_mut()
-                    .zip(source.as_chunks::<4>().0)
-                {
-                    blend_over(target, *source);
-                }
-            }
+        let rgba = image.frame_mut(number).ok_or(NOT_FOUND)?;
+        if x < image_width && y < image_height {
+            // Clip any part of the patch that extends past the image edges.
+            let columns = usize_from((image_width - x).min(patch.width)) * 4;
+            let rows = patch.rgba.chunks_exact(usize_from(patch.width) * 4);
+            let rows = rows.map(|row| &row[..columns]);
+            let rows = rows.take(usize_from(image_height - y));
+            write_rows(rgba, image_width, (x, y), rows, replace);
         }
-        image.version += 1;
+        image.version += u64::from(number == 1);
         Ok(())
+    }
+
+    /// Copies a rectangle from one frame onto another in the same image (`a=c`).
+    fn compose(&mut self, command: &Command) {
+        let (id, number) = (command.id(), command.image_number());
+        if id == 0 && number == 0 {
+            return self.violate(Rule::MissingImageId);
+        }
+        let keys = ReplyKeys {
+            id,
+            number,
+            ..ReplyKeys::default()
+        };
+        let Some(index) = self.screen().store.lookup(id, number) else {
+            self.unknown_image(id, number);
+            return self.reply(keys, command.quiet(), Err(NOT_FOUND));
+        };
+        if self.snapshot.is_some() && command.get(b'c') == 1 {
+            self.violate(Rule::FrameEditInSynchronizedUpdate);
+        }
+        let image = &mut self.screen_mut().store.images[index];
+        let result = copy_between_frames(image, command);
+        self.reply(keys, command.quiet(), result);
     }
 
     fn put(&mut self, command: &Command) {
@@ -803,6 +840,69 @@ impl<M: Media> Model<M> {
             }
         }
         self.replies.extend_from_slice(b"\x1b\\");
+    }
+}
+
+/// Copies a `w`×`h` rectangle from `(X, Y)` in frame `r` to `(x, y)` in frame `c`.
+fn copy_between_frames(image: &mut Image, command: &Command) -> Result<(), Failure> {
+    let (from, to) = (usize_from(command.get(b'r')), usize_from(command.get(b'c')));
+    if to == 0 || to > image.frame_count() {
+        return Err(("ENOENT", "no such destination frame"));
+    }
+    let source = image
+        .frame(from)
+        .ok_or(("ENOENT", "no such source frame"))?;
+    let width = nonzero_or(command.get(b'w'), image.width);
+    let height = nonzero_or(command.get(b'h'), image.height);
+    let (source_x, source_y) = (command.get(b'X'), command.get(b'Y'));
+    let (x, y) = (command.get(b'x'), command.get(b'y'));
+    let outside = |start: u32, length: u32, limit: u32| start.saturating_add(length) > limit;
+    if outside(x, width, image.width) || outside(y, height, image.height) {
+        return Err(("EINVAL", "destination rectangle out of bounds"));
+    }
+    if outside(source_x, width, image.width) || outside(source_y, height, image.height) {
+        return Err(("EINVAL", "source rectangle out of bounds"));
+    }
+    if from == to && source_x.abs_diff(x) < width && source_y.abs_diff(y) < height {
+        return Err(("EINVAL", "source and destination rectangles overlap"));
+    }
+    let row_len = usize_from(image.width) * 4;
+    let len = usize_from(width) * 4;
+    let start = |x: u32, y: u32| usize_from(y) * row_len + usize_from(x) * 4;
+    let mut copied = Vec::with_capacity(len * usize_from(height));
+    for row in 0..height {
+        copied.extend_from_slice(&source[start(source_x, source_y + row)..][..len]);
+    }
+    let replace = command.get(b'C') == 1;
+    let image_width = image.width;
+    let target = image.frame_mut(to).ok_or(NOT_FOUND)?;
+    let rows = copied.chunks_exact(len.max(1));
+    write_rows(target, image_width, (x, y), rows, replace);
+    image.version += u64::from(to == 1);
+    Ok(())
+}
+
+/// Writes `rows` of RGBA pixels into `frame` (stride `width` pixels) starting at `(x, y)`,
+/// either overwriting existing pixels or alpha-blending over them. Callers must ensure the rows
+/// fit within `frame`.
+fn write_rows<'a>(
+    frame: &mut [u8],
+    width: u32,
+    (x, y): (u32, u32),
+    rows: impl Iterator<Item = &'a [u8]>,
+    replace: bool,
+) {
+    let lines = frame.chunks_exact_mut(usize_from(width) * 4);
+    for (line, row) in lines.skip(usize_from(y)).zip(rows) {
+        let line = &mut line[usize_from(x) * 4..][..row.len()];
+        if replace {
+            line.copy_from_slice(row);
+        } else {
+            let pixels = line.as_chunks_mut::<4>().0.iter_mut();
+            for (target, source) in pixels.zip(row.as_chunks::<4>().0) {
+                blend_over(target, *source);
+            }
+        }
     }
 }
 

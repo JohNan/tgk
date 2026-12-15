@@ -14,6 +14,7 @@ use tgk_protocol::sequence::{self, Framing};
 
 use super::{App, AppError, Fence, print_placeholders};
 use crate::image::{self, Cells, Fit, ImageFile};
+use crate::png::{Compression, encode_rgba};
 use crate::transport::{Stager, SystemStore, Transport};
 
 /// Cap total animation pixel data at 128 MiB (Ghostty defaults to a 320 MiB total image cache).
@@ -44,12 +45,25 @@ fn placement_over(cols: Option<u16>, rows: Option<u16>) -> Placement {
 }
 
 impl Picture {
-    fn write(&self, rgb: bool, out: &mut [u8]) {
-        if rgb {
-            tgk_core::kernel::rgba_to_rgb(&self.pixels, out);
-        } else {
-            out.copy_from_slice(&self.pixels);
+    /// Passes the picture's pixels to `send`, either staged via `objects` or encoded inline as PNG.
+    fn send(
+        &self,
+        png: bool,
+        objects: &mut Stager,
+        send: impl FnOnce(Pixels<'_>),
+    ) -> Result<(), AppError> {
+        if png {
+            let data = encode_rgba(&self.pixels, self.size, self.opaque, Compression::Fast);
+            send(Pixels::png(Medium::Inline(&data)));
+            return Ok(());
         }
+        let data = objects
+            .stage(self.pixels.len(), |out| {
+                out.copy_from_slice(&self.pixels);
+            })
+            .map_err(|error| AppError::Present(error.into()))?;
+        send(data.pixels(self.size));
+        Ok(())
     }
 }
 
@@ -184,7 +198,7 @@ impl App {
                 }
                 Some(bytes) if in_shared_memory => {
                     let data = objects
-                        .stage(bytes.len(), false, |target| target.copy_from_slice(bytes))
+                        .stage(bytes.len(), |target| target.copy_from_slice(bytes))
                         .map_err(|error| AppError::Present(error.into()))?;
                     png(data.medium()).encode(out);
                 }
@@ -215,23 +229,20 @@ impl App {
         let cells = image::fit(frame.size(), cell, self.inline_area(area), fit);
         let picture = picture(frame, cell, cells, self.color_correction().conversion());
         let transport = self.transport();
-        let rgb = picture.opaque && transport == Transport::Inline;
-        let len = picture.pixels.len() / 4 * if rgb { 3 } else { 4 };
+        let png = transport == Transport::Inline && self.capabilities().graphics.updates.png;
         let span = cells.span;
         self.place_inline(
             span,
             picture.placement,
             transport,
             |id, placing, objects, out| {
-                let data = objects
-                    .stage(len, true, |target| picture.write(rgb, target))
-                    .map_err(|error| AppError::Present(error.into()))?;
-                Transmit::new(id, data.pixels(picture.size, rgb))
-                    .display(placing.placement)
-                    .quiet(Quiet::ErrorsOnly)
-                    .framing(placing.framing)
-                    .encode(out);
-                Ok(())
+                picture.send(png, objects, |pixels| {
+                    Transmit::new(id, pixels)
+                        .display(placing.placement)
+                        .quiet(Quiet::ErrorsOnly)
+                        .framing(placing.framing)
+                        .encode(out);
+                })
             },
         )
     }
@@ -240,8 +251,9 @@ impl App {
     /// terminal after the process exits.
     ///
     /// Plays `plays` times, or loops forever when `plays` is `None`. Frame durations `<= 10 ms`
-    /// are normalized to 100 ms (matching web browsers). If the total uncompressed pixel data
-    /// would exceed 128 MiB, only the first frame is shown as a still image.
+    /// are normalized to 100 ms (matching web browsers). If the terminal does not support
+    /// animations, or the total uncompressed pixel data would exceed 128 MiB, only the first
+    /// frame is shown as a still image.
     ///
     /// # Errors
     ///
@@ -270,8 +282,12 @@ impl App {
             .unwrap_or(usize::MAX)
             .saturating_mul(4)
             .saturating_mul(frames.len());
-        if frames.len() == 1 || total > ANIMATION_BUDGET {
-            if frames.len() > 1 {
+        let updates = self.capabilities().graphics.updates;
+        let animates = updates.edits;
+        if frames.len() == 1 || !animates || total > ANIMATION_BUDGET {
+            if frames.len() > 1 && !animates {
+                info!("terminal does not support animations; showing first frame only");
+            } else if frames.len() > 1 {
                 warn!(
                     "animation ({} frames at {size}) exceeds 128 MiB budget; showing first frame only",
                     frames.len()
@@ -287,6 +303,7 @@ impl App {
         let (first, first_gap) = &pictures[0];
         let loops = plays.map_or(NonZeroU32::MIN, |plays| plays.saturating_add(1));
         let transport = self.transport();
+        let png = transport == Transport::Inline && updates.png && updates.png_edits;
         let span = cells.span;
         self.place_inline(
             span,
@@ -294,24 +311,21 @@ impl App {
             transport,
             |id, placing, objects, out| {
                 for (index, (picture, frame_gap)) in pictures.iter().enumerate() {
-                    let len = picture.pixels.len();
-                    let data = objects
-                        .stage(len, true, |target| picture.write(false, target))
-                        .map_err(|error| AppError::Present(error.into()))?;
-                    let pixels = data.pixels(picture.size, false);
-                    if index == 0 {
-                        Transmit::new(id, pixels)
-                            .display(placing.placement)
-                            .quiet(Quiet::ErrorsOnly)
-                            .framing(placing.framing)
-                            .encode(out);
-                    } else {
-                        FrameEdit::new(id, pixels)
-                            .gap(*frame_gap)
-                            .quiet(Quiet::ErrorsOnly)
-                            .framing(placing.framing)
-                            .encode(out);
-                    }
+                    picture.send(png, objects, |pixels| {
+                        if index == 0 {
+                            Transmit::new(id, pixels)
+                                .display(placing.placement)
+                                .quiet(Quiet::ErrorsOnly)
+                                .framing(placing.framing)
+                                .encode(out);
+                        } else {
+                            FrameEdit::new(id, pixels)
+                                .gap(*frame_gap)
+                                .quiet(Quiet::ErrorsOnly)
+                                .framing(placing.framing)
+                                .encode(out);
+                        }
+                    })?;
                 }
                 AnimationControl::new(id)
                     .frame_gap(NonZeroU32::MIN, *first_gap)

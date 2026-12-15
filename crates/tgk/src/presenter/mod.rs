@@ -9,23 +9,33 @@
 //! ## Strategies
 //!
 //! - **Single**: One image covers the surface. Over shared memory or temp files, updates replace
-//!   it atomically under the same ID (`a=T`). Inline updates patch dirty rectangles with
-//!   root-frame edits (`a=f`); size or format changes double-buffer onto a second ID so chunked
-//!   uploads never flash blank.
+//!   it atomically under the same ID (`a=T`). Inline updates use whatever crosses a [link]
+//!   fastest: in-terminal copies and patches (`a=c`, `a=f`) where the terminal supports them, or
+//!   whole images under alternating IDs so chunked uploads never flash blank.
 //! - **Tiled**: A grid of cell-aligned ~256 px tiles placed side by side; only dirty tiles are
 //!   re-uploaded inside a synchronized update. Used when localized changes keep dirty tiles
 //!   below the tiling threshold.
 //!
 //! ## Flow control & dynamic resolution
 //!
-//! Each surface allows 1–2 frames in flight, paced to the display refresh rate, with a timeout
-//! that recovers from dropped fences by redrawing. When the terminal or link cannot keep up at
-//! native resolution, dynamic resolution downscales frames from the shadow buffer and sharpens
-//! back to 1:1 once motion stops (after 120 ms idle or a low-damage frame).
+//! Local surfaces allow 1–2 frames in flight, paced to the display refresh rate, with a timeout
+//! that recovers from dropped fences by redrawing. Inline surfaces may sit across a network round
+//! trip, so they are paced by link throughput instead: each frame leaves just as the link finishes
+//! the previous one, keeping enough frames in flight to fill the round trip. Motion stays as smooth
+//! as on a local terminal, without outdated frames piling up.
+//!
+//! When the terminal or link cannot keep up at native resolution, dynamic resolution downscales
+//! frames from the shadow buffer and sharpens back to 1:1 once motion stops (after 120 ms idle
+//! or a low-damage frame). Resolution is chosen locally from a [predicted frame cost](scale), and
+//! over a link from the frame's actual [encoded size](quality).
 
 #[cfg(test)]
 mod conformance;
 mod flow;
+mod link;
+mod motion;
+mod overlay;
+mod quality;
 mod scale;
 #[cfg(test)]
 mod tests;
@@ -37,43 +47,27 @@ use std::time::{Duration, Instant};
 
 use tgk_core::kernel::Downscaler;
 use tgk_core::{
-    CellPos, CellRect, CellSize, FrameHandle, GridSize, PixelFormat, PixelRect, PixelSize, Region,
-    RegionScratch,
+    CellPos, CellRect, CellSize, FrameHandle, GridSize, PixelFormat, PixelRect, PixelSize,
 };
-use tgk_protocol::base64;
-use tgk_protocol::kitty::{
-    CHUNK_LEN, Delete, FrameEdit, ImageId, Placement, PlacementId, Quiet, Transmit,
-};
+use tgk_protocol::kitty::{Delete, ImageId, Pixels, Placement, PlacementId, Quiet, Transmit};
 use tgk_protocol::reply::GraphicsReply;
 use tgk_protocol::sequence::{self, Framing};
+use tgk_term::ImageUpdates;
 
-use self::flow::Credits;
 pub(crate) use self::flow::Estimates;
+use self::flow::{Credits, MOST_UNMEASURED, Window};
+use self::link::{Link, wire_len};
+use self::overlay::MOST_OVERLAYS;
 pub use self::scale::Preference;
 pub(crate) use self::scale::{DEFAULT_MIN_SCALE, ScaleConfig};
 use self::scale::{FrameCost, REFINE_AFTER, Scaler};
 use crate::app::ColorCorrection;
 use crate::ids::IdAllocator;
 use crate::shadow::Shadow;
-use crate::transport::{
-    FAST_COMPRESSION, SMALL_COMPRESSION, Staged, Stager, Transport, TransportError,
-};
+use crate::transport::{Stager, Transport, TransportError};
 
 /// Upper bound for one non-inline graphics command (cursor move + shm/file path + parameters).
 const COMMAND_BYTES: usize = 384;
-
-/// Per-chunk escape-sequence overhead for inline payloads.
-const CHUNK_FRAMING: usize = 32;
-
-/// Maximum dirty rectangles patched per inline frame before merging.
-const MAX_PATCHES: usize = 4;
-
-/// Estimated throughput (bytes/sec) below which inline mode switches to [`SMALL_COMPRESSION`].
-/// Empirically, the break-even point is ~10.5 MB/s for pages/charts and ~6.9 MB/s for photos.
-const SMALL_COMPRESSION_BELOW: f64 = 8e6;
-
-/// Skip stronger compression when frames already compress worse than 90% of raw size.
-const COMPRESSIBLE_BELOW: f64 = 0.9;
 
 /// Consecutive low-damage frames required before switching from single-image to tiled layout
 /// (avoids paying a full tile-grid upload for an isolated small update).
@@ -107,6 +101,19 @@ impl Geometry {
         self.origin.row.saturating_add(self.cells.rows)
     }
 
+    /// Converts a cell-aligned pixel `rect` on the surface into screen cell coordinates.
+    fn cells_over(&self, rect: PixelRect) -> CellRect {
+        let cells =
+            |pixels: u32, cell: u32| u16::try_from(pixels / cell.max(1)).unwrap_or(u16::MAX);
+        let (width, height) = (self.cell.width_px, self.cell.height_px);
+        let origin = CellPos::new(
+            self.origin.col.saturating_add(cells(rect.x, width)),
+            self.origin.row.saturating_add(cells(rect.y, height)),
+        );
+        let size = GridSize::new(cells(rect.width, width), cells(rect.height, height));
+        CellRect::new(origin, size)
+    }
+
     /// Rounds `target` pixels to the nearest non-zero whole number of cells on each axis.
     fn tile(&self, target: u32) -> PixelSize {
         let cells = |cell: u32| (target + cell / 2) / cell.max(1);
@@ -118,6 +125,10 @@ impl Geometry {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each bool is an independent trait of the terminal or the surface"
+)]
 pub(crate) struct Config {
     pub(crate) transport: Transport,
     pub(crate) tile_size: u32,
@@ -132,6 +143,14 @@ pub(crate) struct Config {
     /// When `false` (embedded surfaces without terminal reply access), frames are paced by a
     /// fixed byte budget instead of DA1 fences.
     pub(crate) acknowledged: bool,
+    /// Inline image update capabilities supported by the terminal (patches, copies, PNG).
+    pub(crate) updates: ImageUpdates,
+    /// True if the terminal keeps showing an existing image until a replacement with the same ID
+    /// finishes transmitting.
+    pub(crate) atomic: bool,
+    /// True when nothing sits between this surface and terminal text, allowing small inline
+    /// updates to be drawn as overlays when in-place edits are unavailable.
+    pub(crate) overlays: bool,
     pub(crate) framing: Framing,
     /// Resolved color correction mode (never `ColorCorrection::Auto`).
     pub(crate) color_correction: ColorCorrection,
@@ -141,7 +160,8 @@ pub(crate) struct Config {
 pub(crate) enum Anchoring {
     /// Positioned directly at terminal grid cells.
     Cells,
-    /// Displayed via Unicode placeholder text that the app can rewrite when the image ID swaps.
+    /// Displayed via Unicode placeholder text that the app can rewrite when the image ID swaps
+    /// (rewriting placeholders costs roughly as much as a small image).
     Text,
     /// Displayed via fixed Unicode placeholder text (embedded or scrollback-inline): the image
     /// ID stays constant and dynamic resolution is disabled.
@@ -175,6 +195,9 @@ impl Default for Config {
             scale: ScaleConfig::default(),
             anchoring: Anchoring::Cells,
             acknowledged: true,
+            updates: ImageUpdates::ALL,
+            atomic: false,
+            overlays: false,
             framing: Framing::Direct,
             color_correction: ColorCorrection::Off,
         }
@@ -187,16 +210,44 @@ impl Config {
         frame_interval(self.max_fps)
     }
 
-    /// How images are placed and what the terminal answers.
+    /// Returns whether the surface uses link-paced pipelining (inline frames with terminal
+    /// acknowledgments).
+    fn is_pipelined(&self) -> bool {
+        self.acknowledged && self.transport == Transport::Inline
+    }
+
+    /// Returns whether small inline updates are drawn as separate [overlays](overlay) on top of
+    /// the base image.
+    fn lays_over(&self) -> bool {
+        self.overlays
+            && self.transport == Transport::Inline
+            && self.anchoring == Anchoring::Cells
+            && self.updates.png
+            && !self.updates.edits
+    }
+
+    /// Builds placement parameters and reply quietness for graphics commands.
+    ///
+    /// Over an inline link, commands use either `Quiet::Normal` or `Quiet::Silent`, never
+    /// `Quiet::ErrorsOnly`. Herdr runs some graphics commands in its window rather than the
+    /// process that answers queries; if a command might report an error, that process waits for
+    /// the window before answering the frame's fence, stalling up to 100 ms when nothing fails.
     fn placing(&self) -> Placing {
+        // Shift negative z-indices down so overlays stacked above the base image still stay below
+        // text.
+        let room = if self.lays_over() && self.z_index < 0 {
+            MOST_OVERLAYS
+        } else {
+            0
+        };
         Placing {
-            z_index: self.z_index,
+            z_index: self.z_index.saturating_sub(room),
             virtual_placement: self.anchoring.is_text(),
             framing: self.framing,
-            quiet: if self.acknowledged {
-                Quiet::ErrorsOnly
-            } else {
-                Quiet::Silent
+            quiet: match self.transport {
+                _ if !self.acknowledged => Quiet::Silent,
+                Transport::Inline => Quiet::Normal,
+                Transport::SharedMemory | Transport::TempFile => Quiet::ErrorsOnly,
             },
         }
     }
@@ -204,6 +255,18 @@ impl Config {
 
 /// Conservative open-loop pacing rate (20 MB/s) for unacknowledged surfaces (safe even over tmux).
 const OPEN_LOOP_RATE: f64 = 20e6;
+
+/// Minimum timeout before declaring an unanswered frame lost on an inline link. Retransmissions
+/// and Wi-Fi roaming can stall for seconds without dropping data, and redrawing early would only
+/// add to the backlog.
+const LINK_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Head start before the link is predicted to go idle so jitter finishing a frame early does not
+/// leave the link waiting for the next encode.
+const LEAD: Duration = Duration::from_millis(10);
+
+/// Exponential smoothing weight for per-frame encoding and preparation time.
+const PREPARATION_WEIGHT: f64 = 0.2;
 
 #[derive(Debug, Clone, Copy)]
 struct Placing {
@@ -243,12 +306,21 @@ impl fmt::Display for Strategy {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Layout {
     Nothing,
-    Single {
-        which: usize,
-        size: PixelSize,
-        rgb: bool,
-    },
+    Single { which: usize, size: PixelSize },
     Tiled,
+}
+
+/// Current display state of the surface in the terminal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shown {
+    /// Terminal contents cannot be relied on; the full surface must be resent.
+    Unknown,
+    /// Last frame was sent at reduced resolution; sharpen at this deadline if no new frame
+    /// arrives.
+    Reduced(Instant),
+    /// Last frame is displayed at full resolution (on a link, some blocks may still need
+    /// [refinement](Presenter::refinement_due)).
+    Full,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -258,6 +330,8 @@ pub(crate) struct Sent {
     pub(crate) strategy: Strategy,
     pub(crate) pixels: u64,
     pub(crate) fenced: bool,
+    /// True when the frame begins with an opening query answered once the terminal reaches it.
+    pub(crate) opened: bool,
     pub(crate) payload: usize,
     pub(crate) scale: f64,
 }
@@ -265,17 +339,32 @@ pub(crate) struct Sent {
 #[derive(Debug, Clone, Copy, Default)]
 struct Tally {
     pixels: u64,
-    raw: usize,
     payload: usize,
 }
 
 impl Tally {
-    fn add(&mut self, pixels: u64, bpp: usize, staged: &Staged<'_>) {
+    fn add(&mut self, pixels: u64, payload: usize) {
         self.pixels += pixels;
-        self.raw += usize::try_from(pixels)
-            .unwrap_or(usize::MAX)
-            .saturating_mul(bpp);
-        self.payload += staged.data_len();
+        self.payload += payload;
+    }
+}
+
+/// Summary of commands written for a single frame update.
+#[derive(Debug, Clone, Copy)]
+struct Written {
+    strategy: Strategy,
+    tally: Tally,
+    scale: f64,
+}
+
+impl Written {
+    /// Shorthand for a full-resolution `Strategy::Single` update.
+    fn full(tally: Tally) -> Self {
+        Self {
+            strategy: Strategy::Single,
+            tally,
+            scale: 1.0,
+        }
     }
 }
 
@@ -285,11 +374,14 @@ struct InFlight {
     sent_at: Instant,
     bytes: usize,
     payload: usize,
-    raw: usize,
     objects: Range<u64>,
     /// Timestamp when the writer finished flushing this batch; fence timeouts start here.
     written_at: Option<Instant>,
-    scaled: bool,
+    /// Timestamp when the terminal answered the frame's opening query.
+    reached_at: Option<Instant>,
+    /// True if no other frames were in flight when sent, so arrival reflects unqueued link
+    /// latency.
+    alone: bool,
     /// Timed out or unacknowledged: no longer consumes credit, retained only to match late replies
     /// or release transport objects.
     lost: bool,
@@ -326,10 +418,6 @@ impl From<TransportError> for PresentError {
 }
 
 #[derive(Debug)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "independent presentation state flags (has_content, unsent, exact, intact)"
-)]
 pub(crate) struct Presenter {
     geometry: Geometry,
     config: Config,
@@ -343,26 +431,23 @@ pub(crate) struct Presenter {
     layout: Layout,
     small_damage: u32,
     pending: Option<FrameHandle>,
-    /// Terminal matches `shadow` at full resolution (no full redraw or refinement needed).
-    exact: bool,
-    /// Terminal currently holds the images recorded in `layout` (safe to patch in place).
-    intact: bool,
-    /// Deadline to sharpen a downscaled frame back to 1:1 resolution.
-    refine_at: Option<Instant>,
-    unsent: bool,
+    shown: Shown,
+    /// True once at least one frame has been copied into `shadow`.
     has_content: bool,
     in_flight: VecDeque<InFlight>,
     credits: Credits,
+    window: Window,
     estimates: Estimates,
+    /// Smoothed time spent encoding a frame before handing its bytes to the writer.
+    preparation: Duration,
     /// Ideal cadence slot of the last frame so slight wakeup jitter does not drift the FPS.
     last_slot: Option<Instant>,
     last_answer: Option<Instant>,
     next_seq: u64,
     scaler: Scaler,
     downscaler: Option<Downscaler>,
-    patches: Region,
-    simplified: Region,
-    region_scratch: RegionScratch,
+    /// Inline link presentation state, present only for `Transport::Inline`.
+    link: Option<Link>,
 }
 
 impl Presenter {
@@ -374,15 +459,21 @@ impl Presenter {
         stager: Stager,
         ids: &mut IdAllocator,
     ) -> Self {
-        let shadow = Shadow::new(
+        let mut shadow = Shadow::new(
             geometry.size(),
             geometry.tile(config.tile_size),
             config.color_correction.conversion(),
         );
+        let link = (config.transport == Transport::Inline).then(|| Link::new(&config, &mut shadow));
         let tile_ids = (0..shadow.grid().tile_count())
             .map(|_| ids.allocate())
             .collect();
-        let mut presenter = Self {
+        let estimates = if config.is_pipelined() {
+            Estimates::of_link()
+        } else {
+            Estimates::default()
+        };
+        Self {
             geometry,
             config,
             stager,
@@ -393,40 +484,20 @@ impl Presenter {
             layout: Layout::Nothing,
             small_damage: 0,
             pending: None,
-            exact: false,
-            intact: false,
-            refine_at: None,
-            unsent: false,
+            shown: Shown::Unknown,
             has_content: false,
             in_flight: VecDeque::with_capacity(8),
             credits: Credits::new(config.credits),
-            estimates: Estimates::default(),
+            window: Window::default(),
+            estimates,
+            preparation: Duration::ZERO,
             last_slot: None,
             last_answer: None,
             next_seq: 1,
             scaler: Scaler::new(config.scale),
             downscaler: None,
-            patches: Region::new(),
-            simplified: Region::new(),
-            region_scratch: RegionScratch::default(),
-        };
-        presenter.prime_patches();
-        presenter
-    }
-
-    /// Pre-sizes inline patch regions for worst-case checkerboard damage so steady-state
-    /// patching performs zero heap allocations.
-    fn prime_patches(&mut self) {
-        if self.stager.transport() != Transport::Inline {
-            return;
+            link,
         }
-        let grid = self.shadow.grid();
-        for alternate in [false, true] {
-            self.patches
-                .set_rects(grid.blocks(alternate), &mut self.region_scratch);
-        }
-        self.patches
-            .simplify_into(MAX_PATCHES, &mut self.simplified, &mut self.region_scratch);
     }
 
     /// The surface's geometry.
@@ -439,10 +510,24 @@ impl Presenter {
         self.config.anchoring.is_text()
     }
 
+    /// Enables or disables drawing small inline updates as overlays. Disable while another surface
+    /// sits above this one so overlays do not cover it.
+    pub(crate) fn allow_overlays(&mut self, allowed: bool) {
+        let z_index = self.config.placing().z_index;
+        self.config.overlays = allowed;
+        let lays_over = self.config.lays_over();
+        if let Some(link) = &mut self.link {
+            let some_go = link.set_lays_over(lays_over);
+            // Redraw if existing overlays must be cleared or the base image's z-index shifted.
+            if some_go || self.config.placing().z_index != z_index {
+                self.forget_images();
+            }
+        }
+    }
+
     /// How pixel data reaches the terminal.
-    #[cfg(test)]
     pub(crate) fn transport(&self) -> Transport {
-        self.stager.transport()
+        self.config.transport
     }
 
     /// The id of the surface's single image, the one its placeholder text names: the image
@@ -474,20 +559,24 @@ impl Presenter {
         self.pending.is_some()
     }
 
-    /// Whether there is something to present, now or later: a new frame, a redraw of what the
-    /// terminal lost, or the refinement of a downscaled picture.
+    /// Returns whether there is work to present now or later (a new frame, a redraw, or a pending
+    /// refinement).
     pub(crate) fn has_work(&self) -> bool {
-        self.pending.is_some() || (!self.exact && self.has_content)
+        // Only presence matters here, not the specific timestamp.
+        self.work_due(Instant::now()).is_some()
     }
 
-    /// When the work is due: at once, or when a downscaled picture is to be refined.
+    /// Returns when the next presentation step is due (immediately, or at the next refinement
+    /// deadline).
     fn work_due(&self, now: Instant) -> Option<Instant> {
         if self.pending.is_some() {
-            Some(now)
-        } else if let Some(refine_at) = self.refine_at {
-            Some(refine_at)
-        } else {
-            (!self.exact && self.has_content).then_some(now)
+            return Some(now);
+        }
+        match self.shown {
+            _ if !self.has_content => None,
+            Shown::Unknown => Some(now),
+            Shown::Reduced(refine_at) => Some(refine_at),
+            Shown::Full => self.refinement_due(),
         }
     }
 
@@ -496,27 +585,31 @@ impl Presenter {
     /// exceeds.
     pub(crate) fn batch_len(&self) -> usize {
         let mut len = (self.tile_ids.len() + 2) * COMMAND_BYTES;
-        if self.stager.transport() == Transport::Inline {
-            let encoded = base64::encoded_len(area_len(self.shadow.size(), 4));
-            len += encoded + encoded.div_ceil(CHUNK_LEN) * CHUNK_FRAMING;
+        if self.link.is_some() {
+            len += wire_len(area_len(self.shadow.size(), 4));
         }
         len
     }
 
-    /// The most frames this surface may ever have in flight.
-    pub(crate) fn max_in_flight(&self) -> usize {
+    /// Maximum number of batches the writer may queue for this surface at once (all in-flight
+    /// frames locally, or up to two on a link where earlier frames are already in transit).
+    pub(crate) fn max_queued(&self) -> usize {
         self.credits.max()
     }
 
-    /// Whether a frame may be sent: a credit is free. While dynamic resolution probes a link
-    /// not known yet, frames go one at a time, so that each one's round trip is its own.
-    pub(crate) fn has_credit(&self) -> bool {
-        let credits = if self.scaler.is_probing() {
-            1
+    /// Byte count used for throughput estimates: full wire bytes over a link, or pixel payload
+    /// bytes for local transports.
+    fn cost(&self, frame: &InFlight) -> usize {
+        if self.config.is_pipelined() {
+            frame.bytes
         } else {
-            self.credits.get()
-        };
-        self.in_flight() < credits
+            frame.payload
+        }
+    }
+
+    /// Returns whether another frame may be sent within the current credit limit.
+    pub(crate) fn has_credit(&self) -> bool {
+        self.in_flight() < self.credits()
     }
 
     /// Frames in flight whose fences are still expected.
@@ -535,7 +628,36 @@ impl Presenter {
         let allowed = self
             .last_slot
             .map_or(now, |slot| slot + self.pacing_interval());
-        Some(due.max(allowed).max(now))
+        // Start encoding early enough for bytes to be ready just as the link becomes idle.
+        let clear = self
+            .link_free_at()
+            .and_then(|free| free.checked_sub(self.preparation + LEAD))
+            .unwrap_or(now);
+        Some(due.max(allowed).max(clear).max(now))
+    }
+
+    /// Predicts when the link will finish carrying all in-flight frames so the next frame arrives
+    /// without queuing. Returns `None` if link timing is unknown or pacing is not link-based.
+    fn link_free_at(&self) -> Option<Instant> {
+        if !self.config.is_pipelined() {
+            return None;
+        }
+        let latency = self.estimates.latency()?;
+        // Shift terminal replies back by one round trip to map them onto the sender's clock.
+        let caused = |at: Instant| at.checked_sub(latency).unwrap_or(at);
+        let mut free = self.last_answer.map(caused);
+        for frame in self.in_flight.iter().filter(|frame| !frame.lost) {
+            let start = match frame.reached_at {
+                Some(at) => {
+                    let opening = self.estimates.opening(frame.bytes);
+                    caused(at.checked_sub(opening).unwrap_or(at))
+                }
+                None => free.map_or(frame.sent_at, |free| free.max(frame.sent_at)),
+            };
+            let takes = self.estimates.predict(to_f64(self.cost(frame) as u64))?;
+            free = start.checked_add(Duration::try_from_secs_f64(takes).ok()?);
+        }
+        free
     }
 
     /// The least time from one frame's slot to the next: the display-rate cap's interval, and
@@ -545,14 +667,40 @@ impl Presenter {
         if !self.config.acknowledged
             && let Some(frame) = self.in_flight.back()
         {
-            #[expect(
-                clippy::cast_precision_loss,
-                reason = "pacing needs no exact byte count"
-            )]
-            let transfer = frame.payload as f64 / OPEN_LOOP_RATE;
+            let transfer = to_f64(frame.payload as u64) / OPEN_LOOP_RATE;
             return interval.max(Duration::from_secs_f64(transfer));
         }
         interval
+    }
+
+    /// Records when frame `seq` finished encoding and was handed to the writer. On a link,
+    /// transfer timing starts from this point.
+    pub(crate) fn on_submitted(&mut self, seq: u64, at: Instant) {
+        if !self.config.is_pipelined() {
+            return;
+        }
+        if let Some(frame) = self.in_flight.back_mut().filter(|frame| frame.seq == seq) {
+            let prepared = at.saturating_duration_since(frame.sent_at);
+            frame.sent_at = at;
+            self.preparation = self.preparation.mul_f64(1.0 - PREPARATION_WEIGHT)
+                + prepared.mul_f64(PREPARATION_WEIGHT);
+        }
+    }
+
+    /// Records when the terminal answered frame `seq`'s opening query, updating latency and window
+    /// estimates.
+    pub(crate) fn on_reached(&mut self, seq: u64, at: Instant) {
+        let Some(frame) = self.in_flight.iter_mut().find(|frame| frame.seq == seq) else {
+            return;
+        };
+        frame.reached_at = Some(at);
+        let after = at.saturating_duration_since(frame.sent_at);
+        self.estimates.note_arrival(frame.bytes, after, frame.alone);
+        if let Some(latency) = self.estimates.latency() {
+            let opening = self.estimates.opening(frame.bytes);
+            let wait = after.saturating_sub(latency + opening);
+            self.window.note_wait(seq, self.next_seq - 1, wait);
+        }
     }
 
     /// Frame `seq` has been written to the terminal whole, at `now`: its fence can be answered
@@ -573,20 +721,22 @@ impl Presenter {
             return Some(frame.sent_at + self.config.fence_timeout);
         }
         let frame = self.in_flight.iter().find(|frame| !frame.lost)?;
-        Some(frame.written_at? + self.fence_timeout(frame.payload))
+        Some(frame.written_at? + self.fence_timeout(frame))
     }
 
-    /// How long the fence of a frame of `payload` bytes may take: the configured timeout, or
-    /// four times the predicted time if that is longer, as on a slow link.
-    fn fence_timeout(&self, payload: usize) -> Duration {
-        #[expect(
-            clippy::cast_precision_loss,
-            reason = "a prediction needs no exact byte count"
-        )]
-        let predicted = self.estimates.predict(payload as f64).unwrap_or(0.0);
+    /// Maximum wait for `frame`'s fence: at least the configured timeout (or `LINK_TIMEOUT` on a
+    /// link), extended to 4x the predicted transfer time on slow links.
+    fn fence_timeout(&self, frame: &InFlight) -> Duration {
+        let least = if self.config.is_pipelined() {
+            LINK_TIMEOUT.max(self.config.fence_timeout)
+        } else {
+            self.config.fence_timeout
+        };
+        let predicted = self.estimates.predict(to_f64(self.cost(frame) as u64));
+        let predicted = predicted.unwrap_or(0.0);
         Duration::try_from_secs_f64(predicted * 4.0)
             .unwrap_or(Duration::MAX)
-            .max(self.config.fence_timeout)
+            .max(least)
     }
 
     /// Declares the fences overdue at `now` lost: their credits return, and the surface is
@@ -610,7 +760,7 @@ impl Presenter {
             let Some(written) = frame.written_at else {
                 continue;
             };
-            if frame.lost || now < written + self.fence_timeout(frame.payload) {
+            if frame.lost || now < written + self.fence_timeout(frame) {
                 continue;
             }
             warn!(
@@ -636,19 +786,33 @@ impl Presenter {
 
     /// The frames that may be in flight.
     pub(crate) fn credits(&self) -> usize {
-        self.credits.get()
+        if !self.config.is_pipelined() || self.config.credits.is_some() {
+            return self.credits.get();
+        }
+        let Some(latency) = self.estimates.latency() else {
+            return 1;
+        };
+        let on_their_way = self.in_flight.iter().filter(|frame| !frame.lost);
+        let bytes: usize = on_their_way.map(|frame| frame.bytes).sum();
+        if self.estimates.throughput().is_none() && bytes >= MOST_UNMEASURED {
+            return 1;
+        }
+        self.window.get(latency, self.config.interval())
     }
 
     /// The scale frames go at: 1, or less while dynamic resolution reduces it.
     #[cfg(test)]
     pub(crate) fn scale(&self) -> f64 {
-        self.scaler.scale()
+        self.link.as_ref().map_or(self.scaler.scale(), |link| {
+            1.0 / f64::from(link.quality.divisor())
+        })
     }
 
     /// How many times dynamic resolution has changed the scale.
     #[cfg(test)]
     pub(crate) fn scale_changes(&self) -> u64 {
-        self.scaler.changes()
+        let link = self.link.as_ref().map(|link| link.quality.changes());
+        link.unwrap_or(self.scaler.changes())
     }
 
     /// Writes the commands that bring the terminal up to date into `out`: the pending frame,
@@ -663,46 +827,45 @@ impl Presenter {
         out: &mut Vec<u8>,
         now: Instant,
     ) -> Result<Option<Sent>, PresentError> {
-        let fresh = self.pending.is_some();
-        if let Some(frame) = self.pending.take() {
-            self.shadow.refine(frame.view());
-            // The pixels are in the shadow: dropping the frame gives the renderer its buffer.
-            self.has_content = true;
-            self.unsent |= self.shadow.is_dirty();
-        } else if self.refine_at.is_some_and(|refine_at| now < refine_at) {
+        let fresh = self.take_pending();
+        let changed = fresh && self.shadow.is_dirty();
+        // A no-op frame ends downscaled motion immediately on local transports, but not on a link
+        // where refining mid-stream is too expensive.
+        let ends = fresh && self.link.is_none() && matches!(self.shown, Shown::Reduced(_));
+        let due = self.work_due(now).is_some_and(|at| at <= now);
+        if !changed && !ends && !due {
             return Ok(None);
         }
-        if !self.has_content || (self.exact && !self.unsent) {
-            return Ok(None);
-        }
-        let scale = self.choose_scale(fresh, now);
-        let level = self.compression_level();
-        self.stager.set_compression_level(level);
-        let sent = self.send(out, now, scale, |presenter, out| {
-            if scale < 1.0 {
-                presenter
-                    .write_scaled(scale, out)
-                    .map(|tally| (Strategy::Single, tally))
-            } else {
-                presenter.write(out)
-            }
+        let sent = self.send(out, now, |presenter, link, out| match link {
+            Some(link) => Ok(presenter.write_over_link(link, changed, out, now)),
+            None => presenter.write_locally(fresh, out, now),
         })?;
-        self.unsent = false;
-        self.refine_at = (scale < 1.0).then(|| now + REFINE_AFTER);
         Ok(Some(sent))
     }
 
-    /// The zlib level inline data goes at: the fastest, unless the estimates know the link to
-    /// be slow and the surface's frames to compress.
-    fn compression_level(&self) -> u8 {
-        let slow = self
-            .estimates
-            .throughput()
-            .is_some_and(|throughput| throughput < SMALL_COMPRESSION_BELOW);
-        if slow && self.estimates.compression() < COMPRESSIBLE_BELOW {
-            SMALL_COMPRESSION
+    /// Applies any pending frame to `shadow` (releasing its buffer back to the renderer) and
+    /// returns whether a frame was pending.
+    fn take_pending(&mut self) -> bool {
+        let Some(frame) = self.pending.take() else {
+            return false;
+        };
+        self.shadow.refine(frame.view());
+        self.has_content = true;
+        true
+    }
+
+    /// Encodes and writes an update for a local (shared-memory or temp-file) transport.
+    fn write_locally(
+        &mut self,
+        fresh: bool,
+        out: &mut Vec<u8>,
+        now: Instant,
+    ) -> Result<Written, PresentError> {
+        let scale = self.choose_scale(fresh, now);
+        if scale < 1.0 {
+            self.write_single(scale, out, now)
         } else {
-            FAST_COMPRESSION
+            self.write(out, now)
         }
     }
 
@@ -713,16 +876,28 @@ impl Presenter {
         &mut self,
         out: &mut Vec<u8>,
         now: Instant,
-        scale: f64,
-        write: impl FnOnce(&mut Self, &mut Vec<u8>) -> Result<(Strategy, Tally), PresentError>,
+        write: impl FnOnce(&mut Self, Option<&mut Link>, &mut Vec<u8>) -> Result<Written, PresentError>,
     ) -> Result<Sent, PresentError> {
         let start = out.len();
         // A batch grows at once to what any frame of this surface needs, and never again.
         out.reserve(self.batch_len());
+        let opened = self.config.is_pipelined();
+        let alone = self.in_flight() == 0;
+        if opened {
+            self.config
+                .framing
+                .write(out, sequence::query_device_attributes);
+        }
         let first_object = self.stager.mark();
-        let result = write(self, out);
+        let mut link = self.link.take();
+        let result = write(self, link.as_mut(), out);
+        self.link = link;
         let objects = first_object..self.stager.mark();
-        let (strategy, tally) = match result {
+        let Written {
+            strategy,
+            tally,
+            scale,
+        } = match result {
             Ok(written) => written,
             Err(error) => {
                 out.truncate(start);
@@ -740,10 +915,10 @@ impl Presenter {
             sent_at: now,
             bytes,
             payload: tally.payload,
-            raw: tally.raw,
             objects,
             written_at: None,
-            scaled: scale < 1.0,
+            reached_at: None,
+            alone,
             // Without fences a frame holds no credit; its objects go after the timeout.
             lost: !self.config.acknowledged,
         });
@@ -753,6 +928,7 @@ impl Presenter {
             strategy,
             pixels: tally.pixels,
             fenced: self.config.acknowledged,
+            opened,
             payload: tally.payload,
             scale,
         })
@@ -761,7 +937,7 @@ impl Presenter {
     /// The scale to send at: chosen by the controller for a new frame, full resolution to
     /// refine a downscaled picture, and the current scale to redraw a lost one.
     fn choose_scale(&mut self, fresh: bool, now: Instant) -> f64 {
-        let scaled = self.refine_at.is_some();
+        let scaled = matches!(self.shown, Shown::Reduced(_));
         let small = self.shadow.dirty_tile_fraction() <= self.config.tiling_threshold;
         if !fresh || (scaled && small) {
             // No new frame: motion has stopped, or a lost picture is redrawn as it was. A new
@@ -771,145 +947,77 @@ impl Presenter {
             }
             return self.scaler.scale();
         }
-        let size = self.shadow.size();
-        let inline = self.stager.transport() == Transport::Inline;
-        let bpp = if inline && self.shadow.is_opaque() {
-            3.0
-        } else {
-            4.0
-        };
-        #[expect(
-            clippy::cast_precision_loss,
-            reason = "predictions need no exact pixel counts"
-        )]
-        let bytes = size.area() as f64 * bpp;
-        // Scaled frames, their detail averaged, compress less well than full ones.
-        let image = bytes * self.estimates.compression_of(true);
-        let damage = self.shadow.dirty_fraction();
-        // What this frame costs at full resolution: patches of the damage inline, the dirty
-        // tiles when they would be used, else the whole image.
-        let share = if inline {
-            damage
-        } else if small {
+        let image = to_f64(self.shadow.size().area()) * 4.0;
+        // What this frame costs at full resolution: the dirty tiles when they would be used, else
+        // the whole image.
+        let share = if small {
             self.shadow.dirty_tile_fraction()
         } else {
             1.0
         };
         let cost = FrameCost {
-            full: bytes * self.estimates.compression_of(false) * share,
+            full: image * share,
             image,
-            damage,
+            damage: self.shadow.dirty_fraction(),
         };
-        // Inline data crosses a link of unknown speed, which may be slow.
-        self.scaler
-            .choose(now, cost, &self.estimates, self.config.interval(), inline)
+        let interval = self.config.interval();
+        self.scaler.choose(now, cost, &self.estimates, interval)
     }
 
-    /// Writes the surface as one image downscaled by `scale`, placed over its cells.
-    fn write_scaled(&mut self, scale: f64, out: &mut Vec<u8>) -> Result<Tally, PresentError> {
+    /// Writes the surface as a single image at `scale`, replacing the currently displayed image.
+    fn write_single(
+        &mut self,
+        scale: f64,
+        out: &mut Vec<u8>,
+        now: Instant,
+    ) -> Result<Written, PresentError> {
         let full = self.shadow.size();
         #[expect(
             clippy::cast_possible_truncation,
             clippy::cast_sign_loss,
-            reason = "a scale below 1 of a pixel count is a smaller pixel count"
+            reason = "a scale up to 1 of a pixel count is no larger pixel count"
         )]
         let scaled = |length: u32| ((f64::from(length) * scale).round() as u32).clamp(1, length);
         let size = PixelSize::new(scaled(full.width), scaled(full.height));
-        if self
-            .downscaler
-            .as_ref()
-            .is_none_or(|downscaler| downscaler.dst_size() != size || downscaler.src_size() != full)
-        {
+        let fits = |known: &Downscaler| known.dst_size() == size && known.src_size() == full;
+        if size != full && !self.downscaler.as_ref().is_some_and(fits) {
             self.downscaler = Some(Downscaler::new(full, size));
         }
-        let inline = self.stager.transport() == Transport::Inline;
-        let opaque = self.shadow.is_opaque();
-        let rgb = inline && opaque;
-        let format = if rgb {
-            PixelFormat::Rgb8
-        } else {
-            PixelFormat::Rgba8
-        };
-        let bpp = format.bytes_per_pixel();
-        // An image that can be overwritten in place keeps its id; otherwise the image is
-        // replaced, or re-created under its other id.
-        let patch = self.reusable_single(size, rgb);
-        let which = patch.unwrap_or_else(|| self.next_single(inline));
-        if patch.is_none() {
-            self.make_way(which, out);
-        }
-        let placing = self.config.placing();
-        let origin = self.geometry.origin;
-        let (shadow, downscaler) = (&self.shadow, &mut self.downscaler);
-        // A large picture is shrunk on several threads at once.
-        let bands = tgk_core::parallel::share(full.area(), DOWNSCALE_BAND_PIXELS);
-        let staged = self.stager.stage(area_len(size, bpp), true, |bytes| {
-            if let Some(downscaler) = downscaler {
-                downscaler.run_in_bands(shadow.pixels(), bytes, format, opaque, bands);
-            }
-        })?;
-        let mut tally = Tally::default();
-        tally.add(size.area(), bpp, &staged);
-        let id = self.single_ids[which];
-        if patch.is_some() {
-            FrameEdit::root(id, staged.pixels(size, rgb), 0, 0)
-                .quiet(placing.quiet)
-                .framing(placing.framing)
-                .encode(out);
-        } else {
-            transmit(
-                id,
-                size,
-                rgb,
-                &staged,
-                origin,
-                self.geometry.cells,
-                placing,
-                out,
-            );
-            self.delete_shown(Some(which), out);
-        }
-        if patch.is_none() {
-            self.intact = true;
-        }
-        self.layout = Layout::Single { which, size, rgb };
-        // The picture is an approximation until it is refined.
-        self.exact = false;
-        Ok(tally)
-    }
-
-    /// The single image to overwrite in place with a picture of `size`, in RGB if `rgb`: inline,
-    /// the image shown if it has that size and format, as a new one would only replace it.
-    fn reusable_single(&self, size: PixelSize, rgb: bool) -> Option<usize> {
-        match self.layout {
-            Layout::Single {
-                which,
-                size: shown,
-                rgb: shown_rgb,
-            } if self.intact
-                && self.stager.transport() == Transport::Inline
-                && shown == size
-                && shown_rgb == rgb =>
-            {
-                Some(which)
-            }
-            _ => None,
-        }
-    }
-
-    /// The single-image id a new image takes: inline the other one, so that the old picture
-    /// stays until the new one is complete; otherwise the same one, which a single command
-    /// replaces — and always the same for a fixed image, whose placeholder text names it.
-    fn next_single(&self, inline: bool) -> usize {
-        match self.layout {
-            Layout::Single { which, .. }
-                if inline && self.config.anchoring != Anchoring::FixedText =>
-            {
-                1 - which
-            }
+        // Local transports replace the image atomically under the same ID in a single command.
+        let which = match self.layout {
             Layout::Single { which, .. } => which,
             _ => 0,
-        }
+        };
+        self.make_way(which, out);
+        let (shadow, downscaler) = (&self.shadow, &mut self.downscaler);
+        let staged = self
+            .stager
+            .stage(area_len(size, 4), |bytes| match downscaler {
+                Some(downscaler) if size != full => {
+                    // A large picture is shrunk on several threads at once.
+                    let bands = tgk_core::parallel::share(full.area(), DOWNSCALE_BAND_PIXELS);
+                    let (pixels, opaque) = (shadow.pixels(), shadow.is_opaque());
+                    downscaler.run_in_bands(pixels, bytes, PixelFormat::Rgba8, opaque, bands);
+                }
+                _ => shadow.copy_rect(PixelRect::from_size(full), bytes),
+            })?;
+        let mut tally = Tally::default();
+        tally.add(size.area(), staged.data_len());
+        let pixels = staged.pixels(size);
+        let (cells, placing) = (self.geometry.rect(), self.config.placing());
+        transmit(self.single_ids[which], pixels, cells, placing, out);
+        self.delete_shown(Some(which), out);
+        self.layout = Layout::Single { which, size };
+        self.shown = if size == full {
+            Shown::Full
+        } else {
+            Shown::Reduced(now + REFINE_AFTER)
+        };
+        Ok(Written {
+            strategy: Strategy::Single,
+            tally,
+            scale,
+        })
     }
 
     /// Deletes the image left under single id `which`, if any, so that the next transmission
@@ -943,11 +1051,11 @@ impl Presenter {
         }
     }
 
-    /// Writes the commands for the shadow's changes; returns the strategy and what was sent.
-    fn write(&mut self, out: &mut Vec<u8>) -> Result<(Strategy, Tally), PresentError> {
+    /// Writes the commands for the shadow's changes at full resolution.
+    fn write(&mut self, out: &mut Vec<u8>, now: Instant) -> Result<Written, PresentError> {
         let small = self.shadow.dirty_tile_fraction() <= self.config.tiling_threshold;
         self.small_damage = if small { self.small_damage + 1 } else { 0 };
-        let tiles_suit = self.stager.transport().can_tile()
+        let tiles_suit = self.config.transport.can_tile()
             && !self.config.anchoring.is_text()
             && self.shadow.grid().tile_count() > 1;
         let tiled = tiles_suit
@@ -956,16 +1064,15 @@ impl Presenter {
                 || self.small_damage >= TILE_AFTER
                 || self.layout == Layout::Nothing);
         if tiled {
-            self.write_tiles(out).map(|tally| (Strategy::Tiled, tally))
+            self.write_tiles(out)
         } else {
-            self.write_single(out)
-                .map(|tally| (Strategy::Single, tally))
+            self.write_single(1.0, out, now)
         }
     }
 
     /// Writes the tiles that changed, or all of them when the terminal does not have them.
-    fn write_tiles(&mut self, out: &mut Vec<u8>) -> Result<Tally, PresentError> {
-        let all = !self.exact || self.layout != Layout::Tiled;
+    fn write_tiles(&mut self, out: &mut Vec<u8>) -> Result<Written, PresentError> {
+        let all = self.shown != Shown::Full || self.layout != Layout::Tiled;
         if self.config.synchronized {
             sequence::begin_synchronized_update(out);
         }
@@ -975,28 +1082,13 @@ impl Presenter {
                 continue;
             }
             let rect = self.shadow.grid().tile(index);
-            let at = self.cell_of(rect);
-            let cells = GridSize::new(
-                cells_in(rect.width, self.geometry.cell.width_px),
-                cells_in(rect.height, self.geometry.cell.height_px),
-            );
-            let placing = self.config.placing();
-            let staged = self
-                .stager
-                .stage(area_len(rect.size(), 4), false, |bytes| {
-                    self.shadow.copy_rect(rect, false, bytes);
-                })?;
-            tally.add(rect.area(), 4, &staged);
-            transmit(
-                self.tile_ids[index],
-                rect.size(),
-                false,
-                &staged,
-                at,
-                cells,
-                placing,
-                out,
-            );
+            let staged = self.stager.stage(area_len(rect.size(), 4), |bytes| {
+                self.shadow.copy_rect(rect, bytes);
+            })?;
+            tally.add(rect.area(), staged.data_len());
+            let pixels = staged.pixels(rect.size());
+            let (cells, placing) = (self.geometry.cells_over(rect), self.config.placing());
+            transmit(self.tile_ids[index], pixels, cells, placing, out);
         }
         if let Layout::Single { which, .. } = self.layout {
             delete(self.single_ids[which], self.config.framing, out);
@@ -1005,101 +1097,12 @@ impl Presenter {
             sequence::end_synchronized_update(out);
         }
         self.layout = Layout::Tiled;
-        self.exact = true;
-        self.intact = true;
-        Ok(tally)
-    }
-
-    /// Writes the surface as one image: replaced whole, patched, or re-created.
-    fn write_single(&mut self, out: &mut Vec<u8>) -> Result<Tally, PresentError> {
-        let size = self.shadow.size();
-        let inline = self.stager.transport() == Transport::Inline;
-        // Bytes on the wire dominate inline, so opaque frames go as RGB there.
-        let rgb = inline && self.shadow.is_opaque();
-        if self.exact
-            && let Some(which) = self.reusable_single(size, rgb)
-        {
-            return self.write_patches(self.single_ids[which], rgb, out);
-        }
-        let which = self.next_single(inline);
-        self.make_way(which, out);
-        let placing = self.config.placing();
-        let origin = self.geometry.origin;
-        let bpp = if rgb {
-            PixelFormat::Rgb8
-        } else {
-            PixelFormat::Rgba8
-        }
-        .bytes_per_pixel();
-        let staged = self.stager.stage(area_len(size, bpp), true, |bytes| {
-            self.shadow
-                .copy_rect(PixelRect::from_size(size), rgb, bytes);
-        })?;
-        let mut tally = Tally::default();
-        tally.add(size.area(), bpp, &staged);
-        transmit(
-            self.single_ids[which],
-            size,
-            rgb,
-            &staged,
-            origin,
-            self.geometry.cells,
-            placing,
-            out,
-        );
-        self.delete_shown(Some(which), out);
-        self.layout = Layout::Single { which, size, rgb };
-        self.exact = true;
-        self.intact = true;
-        Ok(tally)
-    }
-
-    /// Patches the changed rectangles into image `id` with root-frame edits.
-    fn write_patches(
-        &mut self,
-        id: ImageId,
-        rgb: bool,
-        out: &mut Vec<u8>,
-    ) -> Result<Tally, PresentError> {
-        self.patches
-            .set_rects(self.shadow.dirty_blocks(), &mut self.region_scratch);
-        let patches = if self.patches.len() > MAX_PATCHES {
-            self.patches
-                .simplify_into(MAX_PATCHES, &mut self.simplified, &mut self.region_scratch);
-            &self.simplified
-        } else {
-            &self.patches
-        };
-        let bpp = if rgb { 3 } else { 4 };
-        let placing = self.config.placing();
-        let mut tally = Tally::default();
-        for rect in patches.rects() {
-            let staged = self
-                .stager
-                .stage(area_len(rect.size(), bpp), true, |bytes| {
-                    self.shadow.copy_rect(rect, rgb, bytes);
-                })?;
-            tally.add(rect.area(), bpp, &staged);
-            let data = staged.pixels(rect.size(), rgb);
-            FrameEdit::root(id, data, rect.x, rect.y)
-                .quiet(placing.quiet)
-                .framing(placing.framing)
-                .encode(out);
-        }
-        Ok(tally)
-    }
-
-    /// The screen cell where `rect` of the surface starts.
-    fn cell_of(&self, rect: PixelRect) -> CellPos {
-        let origin = self.geometry.origin;
-        CellPos::new(
-            origin
-                .col
-                .saturating_add(cells_in(rect.x, self.geometry.cell.width_px)),
-            origin
-                .row
-                .saturating_add(cells_in(rect.y, self.geometry.cell.height_px)),
-        )
+        self.shown = Shown::Full;
+        Ok(Written {
+            strategy: Strategy::Tiled,
+            tally,
+            scale: 1.0,
+        })
     }
 
     /// The fence of frame `seq` was answered at `now`: the terminal has processed it. Removes
@@ -1114,17 +1117,24 @@ impl Presenter {
                 break;
             }
             let frame = self.in_flight.pop_front().expect("a frame in flight");
+            let cost = self.cost(&frame);
             self.stager.release(frame.objects);
             if frame.seq == seq && self.config.acknowledged {
                 let rtt = now.saturating_duration_since(frame.sent_at);
-                // The frame's own cost: from when the terminal could start on it, after the
-                // frame before it was done, to its answer.
-                let started = self
-                    .last_answer
-                    .map_or(frame.sent_at, |last| last.max(frame.sent_at));
+                // Measure this frame's service time from when the terminal could start processing
+                // it until its fence arrived. On a link, the opening-query reply marks that start
+                // regardless of round-trip latency, unless the frame waited behind the previous
+                // one, in which case it started as soon as the previous frame finished.
+                let reached = frame.reached_at.unwrap_or(frame.sent_at);
+                let last = self.last_answer.unwrap_or(reached);
+                let before = last.saturating_duration_since(frame.sent_at);
+                let busy = self.estimates.waited(before);
+                let started = if busy { last } else { last.max(reached) };
                 let service = now.saturating_duration_since(started);
-                self.estimates
-                    .record(frame.payload, frame.raw, service, frame.scaled);
+                self.estimates.record(cost, service, busy);
+                if !busy {
+                    self.estimates.prove(cost, rtt);
+                }
                 self.estimates.note_round_trip(rtt);
                 if let Some(smoothed) = self.estimates.round_trip() {
                     self.credits.update(smoothed, self.config.interval());
@@ -1155,16 +1165,18 @@ impl Presenter {
     /// everything again. The surface's images may or may not still exist; sending them again
     /// replaces those that do.
     pub(crate) fn forget_images(&mut self) {
-        self.exact = false;
-        self.intact = false;
+        self.shown = Shown::Unknown;
     }
 
     /// Takes the terminal to have none of the surface's images, as after entering the alternate
     /// screen or deleting them: the next presentation creates them afresh.
     pub(crate) fn images_gone(&mut self) {
-        self.exact = false;
+        self.shown = Shown::Unknown;
         self.layout = Layout::Nothing;
         self.lingering = None;
+        if let Some(link) = &mut self.link {
+            link.forget_overlays();
+        }
     }
 
     /// Moves the surface to `origin`, the same size: deletes its images (writing the commands
@@ -1189,6 +1201,9 @@ impl Presenter {
             geometry.tile(self.config.tile_size),
             self.config.color_correction.conversion(),
         );
+        if let Some(link) = &mut self.link {
+            link.start(&mut self.shadow);
+        }
         let tiles = self.shadow.grid().tile_count();
         self.tile_ids.truncate(tiles);
         while self.tile_ids.len() < tiles {
@@ -1196,17 +1211,13 @@ impl Presenter {
         }
         self.pending = None;
         self.has_content = false;
-        self.unsent = false;
-        self.refine_at = None;
         self.small_damage = 0;
         self.downscaler = None;
         self.scaler.reset();
-        self.prime_patches();
     }
 
-    /// Leaves the picture as one full-resolution image, which a surface that stays in the
-    /// scrollback needs: writes the image into `out` unless the terminal already shows exactly
-    /// that. Returns what was written.
+    /// Ensures the surface is left as a single exact full-resolution image (needed for surfaces
+    /// that persist in scrollback), writing only what is missing into `out`.
     ///
     /// # Errors
     ///
@@ -1216,36 +1227,31 @@ impl Presenter {
         out: &mut Vec<u8>,
         now: Instant,
     ) -> Result<Option<Sent>, PresentError> {
-        if let Some(frame) = self.pending.take() {
-            self.shadow.refine(frame.view());
-            self.has_content = true;
-            self.unsent |= self.shadow.is_dirty();
-        }
-        let single =
-            matches!(self.layout, Layout::Single { size, .. } if size == self.shadow.size());
-        if !self.has_content || (single && self.exact && !self.unsent) {
+        let changed = self.take_pending() && self.shadow.is_dirty();
+        let single = self.shown == Shown::Full && self.layout != Layout::Tiled;
+        let exact = single && self.link.as_ref().is_none_or(Link::is_one_exact_image);
+        if !self.has_content || exact && !changed {
             return Ok(None);
         }
         self.scaler.reset();
-        self.refine_at = None;
-        self.exact = false;
-        let sent = self.send(out, now, 1.0, |presenter, out| {
-            presenter
-                .write_single(out)
-                .map(|tally| (Strategy::Single, tally))
+        let sent = self.send(out, now, |presenter, link, out| match link {
+            Some(link) => Ok(presenter.write_last(link, changed, out, now)),
+            None => presenter.write_single(1.0, out, now),
         })?;
-        self.unsent = false;
         Ok(Some(sent))
     }
 
     /// Writes the commands that delete the surface's images into `out`, and forgets them.
     pub(crate) fn delete_images(&mut self, out: &mut Vec<u8>) {
+        if let Some(link) = &mut self.link {
+            link.delete_overlays(&self.tile_ids, self.config.framing, out);
+        }
         self.delete_shown(None, out);
         if let Some(which) = self.lingering.take() {
             delete(self.single_ids[which], self.config.framing, out);
         }
         self.layout = Layout::Nothing;
-        self.exact = false;
+        self.shown = Shown::Unknown;
     }
 
     /// Releases every frame in flight and its objects: the surface is ending, or its fences
@@ -1291,37 +1297,35 @@ fn area_len(size: PixelSize, bpp: usize) -> usize {
     usize::try_from(size.area()).expect("a surface fits in memory") * bpp
 }
 
-/// How many cells of `cell` pixels `pixels` spans: tiles are whole cells.
-fn cells_in(pixels: u32, cell: u32) -> u16 {
-    u16::try_from(pixels / cell.max(1)).unwrap_or(u16::MAX)
+/// Converts `count` to `f64` for heuristic or statistical calculations where precision loss above
+/// `2^53` does not matter.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "only counts beyond 2^53 are rounded, and by very little"
+)]
+fn to_f64(count: u64) -> f64 {
+    count as f64
 }
 
-/// Transmits image `id` and places it over `cells` from cell `at`, leaving the cursor there; or,
-/// for a virtual placement, wherever its placeholder text appears.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the parts of one command, each a plain value"
-)]
-fn transmit(
-    id: ImageId,
-    size: PixelSize,
-    rgb: bool,
-    staged: &Staged<'_>,
-    at: CellPos,
-    cells: GridSize,
-    placing: Placing,
-    out: &mut Vec<u8>,
-) {
+/// Builds a placement covering `cells` (moving the cursor to their origin for cell placements, or
+/// creating a virtual placement for placeholder text).
+fn place(cells: CellRect, placing: Placing, out: &mut Vec<u8>) -> Placement {
+    let (at, size) = (cells.pos(), cells.size());
     let placement = Placement::new()
         .id(PlacementId::ONE)
-        .cells(u32::from(cells.cols), u32::from(cells.rows));
-    let placement = if placing.virtual_placement {
+        .cells(u32::from(size.cols), u32::from(size.rows));
+    if placing.virtual_placement {
         placement.virtual_placement()
     } else {
         sequence::cursor_to(out, at.col, at.row);
         placement.keep_cursor().z_index(placing.z_index)
-    };
-    Transmit::new(id, staged.pixels(size, rgb))
+    }
+}
+
+/// Transmits image `id` and [places](place) it over `cells`.
+fn transmit(id: ImageId, pixels: Pixels<'_>, cells: CellRect, placing: Placing, out: &mut Vec<u8>) {
+    let placement = place(cells, placing, out);
+    Transmit::new(id, pixels)
         .display(placement)
         .transient()
         .quiet(placing.quiet)

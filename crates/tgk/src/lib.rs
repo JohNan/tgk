@@ -54,9 +54,12 @@
 #[macro_use]
 pub mod log;
 mod app;
+mod deflate;
+mod encode;
 mod ids;
 mod image;
 mod metrics;
+mod palette;
 mod pixel_source;
 pub mod png;
 mod presenter;

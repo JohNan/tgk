@@ -5,10 +5,10 @@ use std::process::Command;
 use std::time::Duration;
 
 use tgk::ladybird::LadybirdError;
-use tgk_protocol::model::{Media, MediaError};
+use tgk_protocol::model::{DecodedImage, Media, MediaError};
 use tgk_term::harness::{Harness, Profile, Session, isolate};
 
-/// Media loader for the reference model that inflates inline zlib data.
+/// Media loader for the reference model that inflates inline zlib data and decodes PNG images.
 #[allow(dead_code, reason = "not every test file rasterizes terminal output")]
 #[derive(Debug, Default)]
 pub(crate) struct Inflating;
@@ -29,6 +29,15 @@ impl Media for Inflating {
     fn inflate(&mut self, data: &[u8], limit: usize) -> Result<Vec<u8>, MediaError> {
         miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(data, limit)
             .map_err(|_| MediaError::Corrupt)
+    }
+
+    fn decode_png(&mut self, data: &[u8]) -> Result<DecodedImage, MediaError> {
+        let picture = tgk::png::decode(data).map_err(|_| MediaError::Corrupt)?;
+        Ok(DecodedImage {
+            width: picture.size().width,
+            height: picture.size().height,
+            rgba: picture.pixels().to_vec(),
+        })
     }
 }
 

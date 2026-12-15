@@ -3,9 +3,10 @@
 use std::time::Instant;
 
 use tgk::{App, Exit, Step};
-use tgk_protocol::model::{Media, Model, Rule};
+use tgk_protocol::model::{DecodedImage, Media, Model, Rule};
 
-/// Reference-model [`Media`] implementation that decompresses inline zlib payloads.
+/// Reference-model [`Media`] implementation that decompresses inline zlib payloads and decodes
+/// PNG data.
 #[derive(Debug, Default)]
 pub(crate) struct Inflating;
 
@@ -29,6 +30,16 @@ impl tgk_protocol::model::Media for Inflating {
     ) -> Result<Vec<u8>, tgk_protocol::model::MediaError> {
         miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(data, limit)
             .map_err(|_| tgk_protocol::model::MediaError::Corrupt)
+    }
+
+    fn decode_png(&mut self, data: &[u8]) -> Result<DecodedImage, tgk_protocol::model::MediaError> {
+        let picture =
+            tgk::png::decode(data).map_err(|_| tgk_protocol::model::MediaError::Corrupt)?;
+        Ok(DecodedImage {
+            width: picture.size().width,
+            height: picture.size().height,
+            rgba: picture.pixels().to_vec(),
+        })
     }
 }
 

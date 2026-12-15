@@ -311,9 +311,9 @@ impl Scripted {
     }
 }
 
-/// Answers a graphics command: queries load their pixels as a terminal would, from the
-/// medium named, and transmissions read the object or file they name; other commands with an
-/// id are acknowledged.
+/// Answers a graphics command: queries load pixels from the named medium, transmissions read
+/// their object or file, and other commands with an ID are acknowledged unless they use an
+/// unsupported image update (which is either refused or silently ignored).
 fn graphics_command(profile: GraphicsProfile, command: &[u8], replies: &mut Vec<u8>) {
     let (control, payload) = match command.iter().position(|&byte| byte == b';') {
         Some(at) => (&command[..at], &command[at + 1..]),
@@ -338,11 +338,24 @@ fn graphics_command(profile: GraphicsProfile, command: &[u8], replies: &mut Vec<
     let action = get(b'a')
         .and_then(|value| value.first().copied())
         .unwrap_or(b't');
+    let png = get(b'f').and_then(decimal) == Some(100);
+    let updates = |action: u8| match action {
+        b'f' if png => profile.updates.png_edits,
+        b'f' | b'a' => profile.updates.edits,
+        b'c' => profile.updates.copies,
+        _ => true,
+    };
+    if !updates(action) && !profile.feature_queries {
+        return;
+    }
     let outcome = match action {
+        b'f' | b'c' if !updates(action) => Err(NO_ANIMATION),
         b'q' => match get(b'e') {
-            Some(_) if profile.feature_queries => {
+            Some(asked) if profile.feature_queries => {
+                // Omit unsupported actions and their keys from the reply.
+                let supported = asked.first().is_some_and(|&asked| updates(asked));
                 let mut echoed = String::new();
-                for (key, value) in &keys {
+                for (key, value) in keys.iter().filter(|_| supported) {
                     if !matches!(key, b'a' | b'i' | b'I' | b'q' | b'm') {
                         let _ = write!(
                             echoed,
@@ -377,6 +390,11 @@ fn graphics_command(profile: GraphicsProfile, command: &[u8], replies: &mut Vec<
 /// An error as (code, Ghostty's message, kitty's message).
 type LoadError = (&'static str, &'static str, &'static str);
 
+const NO_ANIMATION: LoadError = (
+    "EINVAL",
+    "animation not supported",
+    "Animation is not supported",
+);
 const UNREADABLE: LoadError = ("EBADF", "invalid data", "Failed to read image file");
 const NO_DIMENSIONS: LoadError = ("EINVAL", "dimensions required", "Missing dimensions");
 const WRONG_SIZE: LoadError = ("EINVAL", "invalid data", "Insufficient image data");
@@ -399,6 +417,15 @@ fn load<'a>(
     let bytes_per_pixel: u64 = match number(b'f').unwrap_or(32) {
         0 | 32 => 4,
         24 => 3,
+        100 if profile.updates.png && medium == b'd' => {
+            let mut file = Vec::new();
+            base64::decode(payload, &mut file).map_err(|_| WRONG_SIZE)?;
+            return if file.starts_with(b"\x89PNG\r\n\x1a\n") {
+                Ok(())
+            } else {
+                Err(WRONG_SIZE)
+            };
+        }
         _ => return Err(WRONG_SIZE),
     };
     let width = number(b's').unwrap_or(0);
@@ -629,6 +656,31 @@ mod tests {
             b"\x1b_Ga=q,i=7,t=f,s=1,v=1;L2E=\x1b\\",
         );
         assert_eq!(remote, b"\x1b_Gi=7;EBADF: invalid data\x1b\\");
+    }
+
+    #[test]
+    fn updates_a_terminal_lacks_are_ignored_or_refused() {
+        let commands =
+            b"\x1b_Ga=t,i=1,s=1,v=1;AAAA/w==\x1b\\\x1b_Ga=f,i=1,r=1,s=1,v=1;AAAA/w==\x1b\\\
+                         \x1b_Ga=f,i=1,r=1,f=100;iVBORw0KGgo=\x1b\\\x1b_Ga=c,i=1,r=1,c=2\x1b\\\
+                         \x1b_Ga=q,i=2,f=100;iVBORw0KGgo=\x1b\\";
+        let text = |profile| String::from_utf8(answers(profile, commands)).unwrap();
+        let ok = |id: u32| format!("\x1b_Gi={id};OK\x1b\\");
+        assert_eq!(text(Profile::ghostty()), ok(1).repeat(4) + &ok(2));
+        for profile in [Profile::cmux(), Profile::ghostty_1_3()] {
+            assert_eq!(text(profile), ok(1) + &ok(2));
+        }
+        // iTerm2 returns an error for unsupported updates and only echoes supported actions in
+        // feature query replies.
+        let refusal = "\x1b_Gi=1;EINVAL:Animation is not supported\x1b\\".repeat(3);
+        assert_eq!(text(Profile::iterm2()), ok(1) + &refusal + &ok(2));
+        let features = b"\x1b_Ga=q,i=4,e=T,f=100\x1b\\\x1b_Ga=q,i=5,e=f,r=1\x1b\\";
+        assert_eq!(
+            String::from_utf8(answers(Profile::iterm2(), features)).unwrap(),
+            "\x1b_Gi=4,e=T,f=100;OK\x1b\\\x1b_Gi=5;OK\x1b\\"
+        );
+        let corrupt = answers(Profile::ghostty(), b"\x1b_Ga=q,i=3,f=100;AAAA\x1b\\");
+        assert_eq!(corrupt, b"\x1b_Gi=3;EINVAL: invalid data\x1b\\");
     }
 
     #[test]

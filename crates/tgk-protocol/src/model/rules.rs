@@ -80,11 +80,11 @@ pub enum Rule {
     },
     /// Shared-memory upload omitted `S=` (macOS rounds shared-memory objects up to page size).
     SharedMemoryWithoutSize,
-    /// Frame edit sent inside a synchronized update (kitty renders it immediately before the
-    /// synchronized update finishes).
+    /// Displayed frame changed inside a synchronized update (kitty renders it immediately, before
+    /// the synchronized update finishes).
     FrameEditInSynchronizedUpdate,
-    /// RGBA frame edit applied to an image originally uploaded as RGB (kitty drops alpha while
-    /// Ghostty keeps it).
+    /// RGBA or translucent PNG frame edit applied to an image originally uploaded as RGB (kitty
+    /// drops alpha while Ghostty keeps it).
     RgbaEditOfRgbImage {
         /// Target image id.
         id: u32,
@@ -96,7 +96,8 @@ pub enum Rule {
     },
     /// A tmux passthrough DCS wrapper ended mid-sequence (tmux may interleave output between wrappers).
     SplitPassthrough,
-    /// Graphics command sent directly to tmux without a passthrough wrapper (silently dropped by tmux).
+    /// Graphics command sent directly to tmux without a passthrough wrapper after the program has
+    /// already sent a `DA1` query (silently dropped by tmux).
     Unwrapped,
     /// Feature not implemented by the reference model.
     Unsupported {
@@ -145,7 +146,7 @@ impl fmt::Display for Rule {
             }
             Self::SharedMemoryWithoutSize => f.write_str("shared-memory upload missing S="),
             Self::FrameEditInSynchronizedUpdate => {
-                f.write_str("frame edit sent inside a synchronized update")
+                f.write_str("displayed frame changed inside a synchronized update")
             }
             Self::RgbaEditOfRgbImage { id } => {
                 write!(f, "RGBA frame edit applied to RGB image {id}")

@@ -1,35 +1,23 @@
 //! Minimal PNG encoder (and test/feature-gated decoder).
 //!
-//! Used by `tg show --output`, `tg chart --output`, and `tg serve` file frames. Produces 8-bit
-//! RGB (when opaque) or RGBA PNGs with unfiltered scanlines compressed via zlib.
+//! Used by `tg show --output`, `tg chart --output`, and `tg serve` frames. Produces 8-bit
+//! paletted PNGs when an image has at most 256 colors, and RGB (when opaque) or RGBA otherwise.
 
-use miniz_oxide::deflate::compress_to_vec_zlib;
-use tgk_core::kernel::rgba_to_rgb;
 use tgk_core::{FrameView, PixelSize};
 
-use crate::image::SIGNATURE;
-use crate::transport::FAST_COMPRESSION;
+use crate::encode::{Colors, Effort, Encoder, Fidelity, Source, write_data, write_header};
 
-/// Zlib compression level used when encoding PNGs.
+/// Size-versus-speed presets for PNG encoding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Compression {
-    /// Higher compression ratio (zlib level 6) for saved output files.
+    /// Higher compression ratio for saved output files.
     #[default]
     Thorough,
-    /// Faster compression (~3× faster, ~1.5× larger) for live streaming frames.
+    /// Faster compression (2–3× faster, a few percent larger) for live streaming frames.
     Fast,
 }
 
-impl Compression {
-    const fn level(self) -> u8 {
-        match self {
-            Self::Thorough => 6,
-            Self::Fast => FAST_COMPRESSION,
-        }
-    }
-}
-
-/// Encodes `frame` as a PNG byte vector (RGB8 when fully opaque, RGBA8 otherwise).
+/// Encodes `frame` as a PNG byte vector.
 ///
 /// ```
 /// use tgk::{AlphaMode, FrameBuffer, PixelFormat, PixelSize};
@@ -41,15 +29,55 @@ impl Compression {
 #[must_use]
 pub fn encode(frame: FrameView<'_>) -> Vec<u8> {
     let (rgba, opaque) = frame.to_straight_rgba();
-    // Drop the alpha channel when opaque to shrink the PNG by ~25%.
-    let pixels = if opaque {
-        let mut rgb = vec![0; rgba.len() / 4 * 3];
-        rgba_to_rgb(&rgba, &mut rgb);
-        rgb
-    } else {
-        rgba
+    encode_rgba(&rgba, frame.size(), opaque, Compression::Thorough)
+}
+
+/// Encodes tightly packed 8-bit straight-alpha RGBA pixels as a PNG using the requested
+/// [`Compression`] preset. Set `opaque` to `true` when every pixel is opaque.
+///
+/// ```
+/// use tgk::PixelSize;
+/// use tgk::png::Compression;
+///
+/// let png = tgk::png::encode_rgba(&[255, 0, 0, 255], PixelSize::new(1, 1), true, Compression::Fast);
+/// assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+/// ```
+///
+/// # Panics
+///
+/// Panics if `rgba.len()` does not match `size`.
+#[must_use]
+pub fn encode_rgba(
+    rgba: &[u8],
+    size: PixelSize,
+    opaque: bool,
+    compression: Compression,
+) -> Vec<u8> {
+    assert_eq!(
+        rgba.len() as u64,
+        size.area() * 4,
+        "expected {size} pixels (4 bytes each)"
+    );
+    let source = Source {
+        pixels: rgba,
+        stride: size.width as usize * 4,
+        size,
+        opaque,
+        enlarged: None,
     };
-    encode_packed(&pixels, frame.size(), !opaque, Compression::Thorough)
+    let (fidelity, effort) = match compression {
+        Compression::Thorough => (Fidelity::Exact, Effort::Thorough),
+        Compression::Fast => (Fidelity::Exact, Effort::Balanced),
+    };
+    let mut png = Vec::new();
+    if size.is_empty() {
+        // Emit a structurally valid empty PNG even though viewers reject 0-sized images.
+        write_header(&mut png, size, Colors::Rgb);
+        write_data(&mut png, std::iter::empty());
+    } else {
+        Encoder::new().encode(source, fidelity, effort, &mut png);
+    }
+    png
 }
 
 /// Encodes tightly packed 8-bit RGB (or straight-alpha RGBA when `alpha` is `true`) pixels as
@@ -73,38 +101,21 @@ pub fn encode_packed(
     alpha: bool,
     compression: Compression,
 ) -> Vec<u8> {
-    let channels = if alpha { 4 } else { 3 };
-    let row_len = size.width as usize * channels;
-    assert_eq!(
-        pixels.len(),
-        row_len * size.height as usize,
-        "expected {size} pixels ({channels} bytes each)"
-    );
-    let mut rows = Vec::with_capacity(size.height as usize * (1 + row_len));
-    if row_len > 0 {
-        for row in pixels.chunks_exact(row_len) {
-            // PNG filter type 0 (None).
-            rows.push(0);
-            rows.extend_from_slice(row);
-        }
+    if alpha {
+        return encode_rgba(pixels, size, false, compression);
     }
-    let mut png = SIGNATURE.to_vec();
-    let mut header = Vec::with_capacity(13);
-    header.extend_from_slice(&size.width.to_be_bytes());
-    header.extend_from_slice(&size.height.to_be_bytes());
-    // 8-bit depth, color type 2 (RGB) or 6 (RGBA), deflate, standard filtering, non-interlaced.
-    header.extend_from_slice(&[8, if alpha { 6 } else { 2 }, 0, 0, 0]);
-    chunk(&mut png, *b"IHDR", &header);
-    chunk(
-        &mut png,
-        *b"IDAT",
-        &compress_to_vec_zlib(&rows, compression.level()),
+    assert_eq!(
+        pixels.len() as u64,
+        size.area() * 3,
+        "expected {size} pixels (3 bytes each)"
     );
-    chunk(&mut png, *b"IEND", &[]);
-    png
+    let rgb = pixels.as_chunks::<3>().0.iter();
+    let rgba: Vec<u8> = rgb.flat_map(|&[r, g, b]| [r, g, b, u8::MAX]).collect();
+    encode_rgba(&rgba, size, true, compression)
 }
 
-/// Decodes a non-interlaced 8-bit RGB or RGBA PNG into a straight-alpha RGBA8 [`crate::FrameBuffer`].
+/// Decodes a non-interlaced 8-bit RGB, RGBA, or palette PNG into a straight-alpha RGBA8
+/// [`crate::FrameBuffer`].
 ///
 /// Available in tests and behind the `png-decode` feature (for visual regression tests);
 /// general-purpose image decoding is handled by Ladybird.
@@ -117,9 +128,13 @@ pub fn decode(png: &[u8]) -> Result<tgk_core::FrameBuffer, String> {
     use miniz_oxide::inflate::decompress_to_vec_zlib;
     use tgk_core::{AlphaMode, FrameBuffer, PixelFormat, PixelSize};
 
+    use crate::encode::crc32;
+    use crate::image::SIGNATURE;
+
     let mut rest = png.strip_prefix(&SIGNATURE[..]).ok_or("not a PNG file")?;
     let mut header = None;
     let mut data = Vec::new();
+    let mut palette: Vec<[u8; 4]> = Vec::new();
     while !rest.is_empty() {
         let field = |at: usize| -> Result<u32, String> {
             let bytes = rest.get(at..at + 4).ok_or("truncated PNG chunk")?;
@@ -135,6 +150,15 @@ pub fn decode(png: &[u8]) -> Result<tgk_core::FrameBuffer, String> {
         let (kind, body) = body.split_at(4);
         match kind {
             b"IHDR" if body.len() == 13 => header = Some(body.to_vec()),
+            b"PLTE" => {
+                let colors = body.as_chunks::<3>().0.iter();
+                palette = colors.map(|&[r, g, b]| [r, g, b, u8::MAX]).collect();
+            }
+            b"tRNS" => {
+                for (color, &alpha) in palette.iter_mut().zip(body) {
+                    color[3] = alpha;
+                }
+            }
             b"IDAT" => data.extend_from_slice(body),
             b"IEND" => break,
             _ => {}
@@ -148,10 +172,11 @@ pub fn decode(png: &[u8]) -> Result<tgk_core::FrameBuffer, String> {
     let size = PixelSize::new(number(0), number(4));
     let channels = match header[8..13] {
         [8, 2, 0, 0, 0] => 3,
+        [8, 3, 0, 0, 0] => 1,
         [8, 6, 0, 0, 0] => 4,
         _ => {
             return Err(format!(
-                "unsupported PNG format (expected 8-bit non-interlaced RGB/RGBA): {:?}",
+                "unsupported PNG format (expected 8-bit non-interlaced RGB/RGBA/palette): {:?}",
                 &header[8..]
             ));
         }
@@ -167,32 +192,16 @@ pub fn decode(png: &[u8]) -> Result<tgk_core::FrameBuffer, String> {
     let mut pixels = Vec::new();
     let mut previous = vec![0_u8; row_len];
     for filtered in rows.chunks_exact(row_len + 1) {
-        let mut row = filtered[1..].to_vec();
-        for at in 0..row_len {
-            let left = if at >= channels {
-                row[at - channels]
-            } else {
-                0
-            };
-            let up = previous[at];
-            let up_left = if at >= channels {
-                previous[at - channels]
-            } else {
-                0
-            };
-            let prediction = match filtered[0] {
-                0 => 0,
-                1 => left,
-                2 => up,
-                3 => u8::midpoint(left, up),
-                4 => paeth(left, up, up_left),
-                other => return Err(format!("unknown PNG filter type {other}")),
-            };
-            row[at] = row[at].wrapping_add(prediction);
-        }
+        let row = unfilter(filtered, &previous, channels)?;
         for pixel in row.chunks_exact(channels) {
-            pixels.extend_from_slice(&pixel[..3]);
-            pixels.push(if channels == 4 { pixel[3] } else { u8::MAX });
+            pixels.extend_from_slice(&match *pixel {
+                [r, g, b, a] => [r, g, b, a],
+                [r, g, b] => [r, g, b, u8::MAX],
+                [index, ..] => *palette
+                    .get(usize::from(index))
+                    .ok_or("palette index out of range")?,
+                [] => return Err("empty pixel".to_owned()),
+            });
         }
         previous = row;
     }
@@ -200,62 +209,36 @@ pub fn decode(png: &[u8]) -> Result<tgk_core::FrameBuffer, String> {
         .map_err(|error| error.to_string())
 }
 
-/// PNG Paeth filter predictor (filter type 4).
+/// Reverses the PNG scanline filter named by `filtered[0]`, using `above` as the prior row.
 #[cfg(any(test, feature = "png-decode"))]
-fn paeth(left: u8, up: u8, up_left: u8) -> u8 {
-    let estimate = i16::from(left) + i16::from(up) - i16::from(up_left);
-    let distance = |value: u8| (estimate - i16::from(value)).abs();
-    if distance(left) <= distance(up) && distance(left) <= distance(up_left) {
-        left
-    } else if distance(up) <= distance(up_left) {
-        up
-    } else {
-        up_left
+fn unfilter(filtered: &[u8], above: &[u8], channels: usize) -> Result<Vec<u8>, String> {
+    let mut row = filtered[1..].to_vec();
+    for at in 0..row.len() {
+        let before = at.checked_sub(channels);
+        let (left, up_left) = before.map_or((0, 0), |before| (row[before], above[before]));
+        let up = above[at];
+        let prediction = match filtered[0] {
+            0 => 0,
+            1 => left,
+            2 => up,
+            3 => u8::midpoint(left, up),
+            4 => crate::encode::paeth(left, up, up_left),
+            other => return Err(format!("unknown PNG filter type {other}")),
+        };
+        row[at] = row[at].wrapping_add(prediction);
     }
-}
-
-fn chunk(png: &mut Vec<u8>, kind: [u8; 4], data: &[u8]) {
-    let len = u32::try_from(data.len()).expect("PNG chunk length fits in u32");
-    png.extend_from_slice(&len.to_be_bytes());
-    let start = png.len();
-    png.extend_from_slice(&kind);
-    png.extend_from_slice(data);
-    let crc = crc32(&png[start..]);
-    png.extend_from_slice(&crc.to_be_bytes());
-}
-
-/// Standard PNG CRC-32 (ISO 3309, reflected polynomial `0xedb8_8320`).
-fn crc32(bytes: &[u8]) -> u32 {
-    const TABLE: [u32; 256] = {
-        let mut table = [0; 256];
-        let mut index: u32 = 0;
-        while index < 256 {
-            let mut value = index;
-            let mut bit = 0;
-            while bit < 8 {
-                value = if value & 1 == 1 {
-                    0xedb8_8320 ^ (value >> 1)
-                } else {
-                    value >> 1
-                };
-                bit += 1;
-            }
-            table[index as usize] = value;
-            index += 1;
-        }
-        table
-    };
-    !bytes.iter().fold(!0_u32, |crc, &byte| {
-        TABLE[((crc ^ u32::from(byte)) & 0xff) as usize] ^ (crc >> 8)
-    })
+    Ok(row)
 }
 
 #[cfg(test)]
 mod tests {
+    use miniz_oxide::deflate::compress_to_vec_zlib;
     use miniz_oxide::inflate::decompress_to_vec_zlib;
     use tgk_core::{AlphaMode, FrameBuffer, PixelFormat, PixelSize};
 
     use super::*;
+    use crate::encode::{chunk, crc32, paeth};
+    use crate::image::SIGNATURE;
 
     /// The chunks of `png`, checking each one's CRC.
     fn chunks(png: &[u8]) -> Vec<([u8; 4], Vec<u8>)> {
@@ -272,13 +255,6 @@ mod tests {
             rest = &rest[12 + len..];
         }
         chunks
-    }
-
-    #[test]
-    fn crcs_match_the_standard() {
-        // The check value of CRC-32/ISO-HDLC.
-        assert_eq!(crc32(b"123456789"), 0xcbf4_3926);
-        assert_eq!(crc32(b""), 0);
     }
 
     #[test]
@@ -360,9 +336,17 @@ mod tests {
             }
         }
         let mut png = SIGNATURE.to_vec();
-        chunk(&mut png, *b"IHDR", &[0, 0, 0, 2, 0, 0, 0, 5, 8, 2, 0, 0, 0]);
-        chunk(&mut png, *b"IDAT", &compress_to_vec_zlib(&filtered, 6));
-        chunk(&mut png, *b"IEND", &[]);
+        chunk(
+            &mut png,
+            *b"IHDR",
+            [&[0, 0, 0, 2, 0, 0, 0, 5, 8, 2, 0, 0, 0][..]],
+        );
+        chunk(
+            &mut png,
+            *b"IDAT",
+            [&compress_to_vec_zlib(&filtered, 6)[..]],
+        );
+        chunk(&mut png, *b"IEND", []);
         let picture = decode(&png).unwrap();
         for (y, row) in rows.iter().enumerate() {
             let shown = picture.view().row(u32::try_from(y).unwrap()).to_vec();
@@ -372,6 +356,31 @@ mod tests {
                 "row {y}"
             );
         }
+    }
+
+    #[test]
+    fn palettes_read_back() {
+        let png = |indices: &[u8]| {
+            let mut png = SIGNATURE.to_vec();
+            chunk(
+                &mut png,
+                *b"IHDR",
+                [&[0, 0, 0, 2, 0, 0, 0, 1, 8, 3, 0, 0, 0][..]],
+            );
+            chunk(&mut png, *b"PLTE", [&[1, 2, 3, 4, 5, 6][..]]);
+            // Alpha values for the first entries; omitted entries default to opaque.
+            chunk(&mut png, *b"tRNS", [&[128][..]]);
+            let rows = [&[0], indices].concat();
+            chunk(&mut png, *b"IDAT", [&compress_to_vec_zlib(&rows, 6)[..]]);
+            chunk(&mut png, *b"IEND", []);
+            png
+        };
+        let picture = decode(&png(&[1, 0])).unwrap();
+        assert_eq!(picture.pixels(), [4, 5, 6, 255, 1, 2, 3, 128]);
+        assert_eq!(
+            decode(&png(&[1, 2])).unwrap_err(),
+            "palette index out of range"
+        );
     }
 
     #[test]
@@ -403,7 +412,8 @@ mod tests {
         let png = encode(frame.view());
         assert!(png.len() < 10_000, "{}", png.len());
         let parts = chunks(&png);
-        let rows = decompress_to_vec_zlib(&parts[1].1).unwrap();
-        assert_eq!(rows.len(), 480 * (1 + 640 * 4));
+        let data = parts.iter().find(|(kind, _)| kind == b"IDAT");
+        let rows = decompress_to_vec_zlib(&data.unwrap().1).unwrap();
+        assert_eq!(rows.len(), 480 * (1 + 640), "a palette index per pixel");
     }
 }

@@ -152,6 +152,23 @@ impl PixelRect {
         point.x >= self.x && point.x < self.right() && point.y >= self.y && point.y < self.bottom()
     }
 
+    /// Returns `true` if all of `other` lies within the rectangle.
+    ///
+    /// ```
+    /// use tgk_core::PixelRect;
+    ///
+    /// let rect = PixelRect::new(10, 10, 20, 20);
+    /// assert!(rect.covers(PixelRect::new(10, 15, 20, 5)));
+    /// assert!(!rect.covers(PixelRect::new(25, 15, 10, 5)));
+    /// ```
+    #[must_use]
+    pub const fn covers(self, other: Self) -> bool {
+        self.x <= other.x
+            && self.y <= other.y
+            && self.right() >= other.right()
+            && self.bottom() >= other.bottom()
+    }
+
     /// Returns the overlapping region of two rectangles, or `None` if they do not intersect.
     #[must_use]
     pub fn intersection(self, other: Self) -> Option<Self> {

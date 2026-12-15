@@ -23,6 +23,8 @@ tgk-protocol.workspace = true
 tgk-term.workspace = true
 
 [dev-dependencies]
+# Enable `png-decode` so integration tests can decode the PNG data `tgk` sends.
+tgk = { path = ".", features = ["png-decode"] }
 rustix = { workspace = true, features = ["time"] }
 tgk-protocol = { workspace = true, features = ["model"] }
 tgk-term = { workspace = true, features = ["harness"] }

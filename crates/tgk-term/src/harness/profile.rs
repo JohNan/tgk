@@ -3,6 +3,8 @@
 use tgk_core::{CellSize, ColorScheme, Rgba8};
 use tgk_protocol::sequence::{DecMode, KeyboardFlags};
 
+use crate::capabilities::ImageUpdates;
+
 /// Behavior profile for the scripted test terminal (identity, graphics, modes, keyboard, sizes,
 /// and colors).
 ///
@@ -48,6 +50,9 @@ pub struct Profile {
 pub struct GraphicsProfile {
     /// Local transport availability (inline transport is always enabled).
     pub transports: Transports,
+    /// Supported image formats and in-place update commands. Unsupported updates are refused with
+    /// an error when `feature_queries` is `true`, and silently ignored otherwise.
+    pub updates: ImageUpdates,
     /// Whether feature queries (`a=q,e=…`) are supported.
     pub feature_queries: bool,
     /// Formatting style for graphics error replies.
@@ -82,13 +87,29 @@ impl Transports {
 }
 
 impl GraphicsProfile {
-    /// Creates a local graphics profile with all transports enabled.
+    /// Creates a local graphics profile with all transports and image updates enabled.
     #[must_use]
     pub const fn local(errors: ErrorStyle, feature_queries: bool) -> Self {
         Self {
             transports: Transports::LOCAL,
+            updates: ImageUpdates::ALL,
             feature_queries,
             errors,
+        }
+    }
+
+    /// Returns a copy of this profile with PNG support enabled and all in-place image updates
+    /// disabled.
+    #[must_use]
+    pub const fn without_updates(self) -> Self {
+        Self {
+            updates: ImageUpdates {
+                png: true,
+                edits: false,
+                png_edits: false,
+                copies: false,
+            },
+            ..self
         }
     }
 
@@ -189,13 +210,15 @@ impl Profile {
         }
     }
 
-    /// Ghostty 1.3.1 (same as Ghostty 1.4.0 except without `DECXCPR` support).
+    /// Ghostty 1.3.1 (same as Ghostty 1.4.0, but without `DECXCPR` or in-place image updates).
     #[must_use]
     pub fn ghostty_1_3() -> Self {
+        let ghostty = Self::ghostty();
         Self {
             version: Some("ghostty 1.3.1"),
+            graphics: ghostty.graphics.map(GraphicsProfile::without_updates),
             extended_cursor_reports: false,
-            ..Self::ghostty()
+            ..ghostty
         }
     }
 
@@ -220,14 +243,14 @@ impl Profile {
         }
     }
 
-    /// iTerm2 3.7.9 on a Retina display (all local transports, no feature queries, all keyboard
-    /// flags, 14×34 px cells reported as 7×17 pt by `CSI 16 t`, light colors).
+    /// iTerm2 3.7.10 on a Retina display (all local transports, feature queries, no image updates,
+    /// all keyboard flags, 14×34 px cells reported as 7×17 pt by `CSI 16 t`, light colors).
     #[must_use]
     pub fn iterm2() -> Self {
         Self {
-            version: Some("iTerm2 3.7.9"),
+            version: Some("iTerm2 3.7.10"),
             device_attributes: "?64;1;2;4;6;17;18;21;22;52",
-            graphics: Some(GraphicsProfile::local(ErrorStyle::Kitty, false)),
+            graphics: Some(GraphicsProfile::local(ErrorStyle::Kitty, true).without_updates()),
             modes: MODES_GHOSTTY_KITTY,
             keyboard: Some(KeyboardFlags::ALL),
             cell_size: Some(CellSize::new(14, 34)),
@@ -240,9 +263,9 @@ impl Profile {
             environment: vec![
                 ("TERM", "xterm-256color"),
                 ("TERM_PROGRAM", "iTerm.app"),
-                ("TERM_PROGRAM_VERSION", "3.7.9"),
+                ("TERM_PROGRAM_VERSION", "3.7.10"),
                 ("LC_TERMINAL", "iTerm2"),
-                ("LC_TERMINAL_VERSION", "3.7.9"),
+                ("LC_TERMINAL_VERSION", "3.7.10"),
                 ("COLORTERM", "truecolor"),
             ],
         }

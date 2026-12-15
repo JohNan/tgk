@@ -15,10 +15,10 @@
 //!
 //! The model follows the Kitty graphics spec (and kitty's implementation where the spec is
 //! silent): uploads across all media, image numbers, direct and virtual placements with Unicode
-//! placeholders, root-frame edits (`a=f,r=1`), deletions, cursor advancement, `CSI 2 J`, and
-//! alternate-screen cleanup. Features outside its scope (multi-frame animations, relative
-//! placements, storage quotas, scroll regions, wide characters, and text glyph rendering) are
-//! flagged as [`Rule::Unsupported`] when invoked.
+//! placeholders, animation frames and edits (`a=f`), frame-to-frame copies (`a=c`), deletions,
+//! cursor advancement, `CSI 2 J`, and alternate-screen cleanup. Features outside its scope
+//! (animation playback, relative placements, storage quotas, scroll regions, wide characters, and
+//! text glyph rendering) are flagged as [`Rule::Unsupported`] when invoked.
 //!
 //! ```
 //! use tgk_protocol::kitty::{ImageId, Medium, Pixels, Placement, PlacementId, Transmit};
@@ -121,6 +121,10 @@ impl Screen {
 
 /// Reference model of a terminal's graphics state driven by raw output bytes (see [module docs](self)).
 #[derive(Debug)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent facts about the output read so far"
+)]
 pub struct Model<M = InMemory> {
     geometry: Geometry,
     media: M,
@@ -147,6 +151,10 @@ pub struct Model<M = InMemory> {
     unparsable: u64,
     behind_tmux: bool,
     passing_through: bool,
+    /// Whether the program has sent a `DA1` query to identify the terminal.
+    identified: bool,
+    /// Whether an existing image stays visible until a chunked replacement finishes.
+    keeps_replaced: bool,
 }
 
 impl Model<InMemory> {
@@ -191,6 +199,8 @@ impl<M: Media> Model<M> {
             unparsable: 0,
             behind_tmux: false,
             passing_through: false,
+            identified: false,
+            keeps_replaced: false,
         }
     }
 
@@ -311,11 +321,20 @@ impl<M: Media> Model<M> {
 
     /// Simulates running behind tmux, where unwrapped graphics commands are dropped.
     ///
-    /// Plain graphics commands are flagged as [`Rule::Unwrapped`], except queries (`a=q`) which
-    /// tmux silently ignores without replying.
+    /// Plain graphics commands are flagged as [`Rule::Unwrapped`], except queries (`a=q`), which
+    /// tmux silently ignores, and commands sent before the first `DA1` query (before the program
+    /// can know it is inside tmux).
     #[must_use]
     pub fn behind_tmux(mut self) -> Self {
         self.behind_tmux = true;
+        self
+    }
+
+    /// Simulates a terminal (such as Ghostty 1.3) that keeps showing an existing image until a
+    /// chunked replacement with the same ID finishes, suppressing [`Rule::ChunkedReplacement`].
+    #[must_use]
+    pub fn keeping_replaced_images(mut self) -> Self {
+        self.keeps_replaced = true;
         self
     }
 

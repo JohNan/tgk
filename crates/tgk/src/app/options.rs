@@ -353,6 +353,9 @@ impl Options {
 
     /// Sets the lowest allowed scale factor for dynamic resolution (clamped to `0.01..=1.0`,
     /// default `0.35`).
+    ///
+    /// When pixels are sent inline (such as over SSH), resolution is only ever reduced to 1/2,
+    /// 1/3, or 1/4; the default (`0.35`) allows 1/2 and 1/3.
     #[must_use]
     pub fn min_scale(mut self, scale: f64) -> Self {
         self.min_scale = if scale.is_nan() {
@@ -389,7 +392,8 @@ impl Options {
     }
 
     /// Sets a fixed in-flight frame credit limit per surface, or `None` (default) to adapt
-    /// dynamically between 1 and 2 credits based on round-trip latency.
+    /// automatically: 1 or 2 credits locally, or enough to cover round-trip latency over a link
+    /// such as SSH.
     #[must_use]
     pub fn credits(mut self, credits: Option<usize>) -> Self {
         self.credits = credits.map(|credits| credits.max(1));

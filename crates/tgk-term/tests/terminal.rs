@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use rustix::process::Signal;
 use rustix::termios::{LocalModes, Termios};
-use tgk_term::harness::{Harness, Outcome, Profile, Session, find};
+use tgk_term::harness::{Harness, Link, Outcome, Profile, Session, find};
 use tgk_term::{
     Batch, BatchId, Key, Mode, Modifiers, Options, Signal as TermSignal, TermEvent, Terminal,
     TtySource,
@@ -86,7 +86,8 @@ fn probes_a_scripted_ghostty() {
         r#""temporary_file":{"status":"works","detail":null}"#,
         r#""file":{"status":"works","detail":null}"#,
         r#""inline":{"status":"works","detail":null}"#,
-        r#""feature_queries":null"#,
+        r#""updates":{"png":true,"edits":true,"png_edits":true,"copies":true}"#,
+        r#""feature_queries":[]"#,
         r#"{"mode":2033,"name":"visibility reports","state":"reset"}"#,
         r#""keyboard":{"supported_flags":31,"current_flags":0}"#,
         r#""window":{"cols":100,"rows":30,"pixels":{"width_px":1600,"height_px":1020}}"#,
@@ -111,12 +112,33 @@ fn probes_a_remote_kitty_and_cleans_up_after_it() {
         r#""local":false"#,
         r#""shared_memory":{"status":"fails","detail":"EBADF: Failed to read image file"}"#,
         r#""inline":{"status":"works","detail":null}"#,
-        r#""feature_queries":{"action":"f","keys":{"r":"1","X":"1"}}"#,
+        r#"{"action":"T","keys":{"f":"100","N":"1","U":"1"}},{"action":"f","keys":{"r":"1","X":"1"}}"#,
         r#"{"mode":2033,"name":"visibility reports","state":"reset"}"#,
         r#""ssh":true"#,
     ] {
         assert!(output.contains(part), "{part} not in {output}");
     }
+}
+
+#[test]
+fn probes_a_terminal_without_image_updates() {
+    let output = probed(Harness::new(Profile::iterm2().over_ssh()));
+    for part in [
+        r#""updates":{"png":true,"edits":false,"png_edits":false,"copies":false}"#,
+        r#""feature_queries":[{"action":"T","keys":{"f":"100","N":"1","U":"1"}}]"#,
+    ] {
+        assert!(output.contains(part), "{part} not in {output}");
+    }
+}
+
+#[test]
+fn a_distant_terminal_is_waited_for() {
+    let link = Link {
+        bytes_per_second: 1_000_000,
+        latency: Duration::from_millis(700),
+    };
+    let output = probed(Harness::new(Profile::ghostty().over_ssh()).link(link));
+    assert!(output.contains(r#""complete":true"#), "{output}");
 }
 
 #[test]

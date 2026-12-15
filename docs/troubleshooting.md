@@ -67,13 +67,13 @@ On macOS, Ghostty interprets terminal image pixels as Display P3 while convertin
 
 ### Graphics look blurry while moving, then sharpen
 
-That's dynamic resolution doing its job! Over slow links or busy terminals, tgk temporarily lowers resolution during heavy motion to keep frame rates smooth, then sends a sharp full-resolution frame as soon as motion stops.
+That's dynamic resolution doing its job! When a terminal or connection can't keep up with heavy motion, tgk temporarily lowers resolution to keep frame rates smooth, then sharpens the image as soon as motion stops. Over SSH, unchanged parts of the screen stay sharp: for example, if a video plays on a page, only the video drops in resolution.
 
 Press `F12` in any full-screen view to toggle the performance HUD (FPS, scale, and transport). You can tune or disable this behavior with:
 
-- `--prefer sharpness` — drop frame rate before lowering resolution
-- `--dynamic-resolution off` — always render at full resolution
-- `--min-scale 0.5` — set a floor on how far resolution can drop
+- `--prefer sharpness`: drop frame rate before lowering resolution
+- `--dynamic-resolution off`: always render at full resolution
+- `--min-scale 0.5`: set a floor on how far resolution can drop (over SSH, resolution steps down to 1/2, 1/3, or 1/4)
 
 ### Older images disappear from scrollback
 
@@ -106,9 +106,18 @@ A brief hint bar below the toolbar shows the active shortcuts when a page opens.
 
 ## Slow performance over SSH
 
-Shared memory and temp files only work locally, so over SSH tgk sends compressed image data inline. It continuously estimates link bandwidth and scales frames to match — the first frame may start small and sharpen as tgk measures the connection.
+Shared memory and temp files only work locally, so over SSH tgk sends compressed image data inline. To keep things fast, it sends only what changes and moves scrolled or dragged content inside the terminal. It continuously measures your connection's throughput and lowers resolution only when motion would drop below 20 fps. High latency alone won't reduce sharpness or frame rate, because tgk keeps multiple frames in flight at once.
 
-You can cap bandwidth further with `--max-fps 20`, or run `tg bench` to measure throughput over your SSH session.
+Two visual effects are normal:
+
+- The first frame may start at lower resolution while tgk measures the connection.
+- Photos and gradients may briefly appear with slightly reduced colors, then refine to exact colors shortly after they stop changing.
+
+If views are still slow:
+
+- Check the `image updates` line in `tg doctor`. Without partial edits (as in iTerm2 and cmux), tgk has to send full images whenever much of a view changes. Ghostty 1.4 and kitty need far less bandwidth.
+- Cap the frame rate with `--max-fps 20`.
+- Run `tg bench` to measure the frame rate and resolution your SSH session reaches.
 
 ## Logs and performance traces
 

@@ -11,7 +11,7 @@
 mod downscale;
 mod p3;
 
-pub use self::downscale::Downscaler;
+pub use self::downscale::{Downscaler, shrink, shrunk};
 pub use self::p3::DisplayP3;
 use crate::pixel::{AlphaMode, PixelFormat};
 

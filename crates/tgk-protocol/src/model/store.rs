@@ -83,8 +83,11 @@ pub struct Image {
     pub(super) number: u32,
     pub(super) width: u32,
     pub(super) height: u32,
-    /// Straight-alpha RGBA pixels, copy-on-write shared with synchronized snapshots.
+    /// Straight-alpha RGBA pixels of the displayed root frame, copy-on-write shared with
+    /// synchronized snapshots.
     pub(super) rgba: Arc<Vec<u8>>,
+    /// Additional animation frames (from frame 2 onward), each stored as a full RGBA canvas.
+    pub(super) frames: Vec<Arc<Vec<u8>>>,
     pub(super) rgb: bool,
     pub(super) transient: bool,
     pub(super) version: u64,
@@ -122,6 +125,30 @@ impl Image {
         &self.rgba
     }
 
+    /// Returns the number of frames in the image (always at least 1 for the root frame).
+    #[must_use]
+    pub fn frame_count(&self) -> usize {
+        1 + self.frames.len()
+    }
+
+    /// Returns the RGBA pixels of 1-based frame `number` (frame 1 is the root frame).
+    #[must_use]
+    pub fn frame(&self, number: usize) -> Option<&[u8]> {
+        match number.checked_sub(2) {
+            None => (number == 1).then(|| self.pixels()),
+            Some(index) => self.frames.get(index).map(|frame| frame.as_slice()),
+        }
+    }
+
+    pub(super) fn frame_mut(&mut self, number: usize) -> Option<&mut Vec<u8>> {
+        let frame = match number.checked_sub(2) {
+            None if number == 1 => Some(&mut self.rgba),
+            None => None,
+            Some(index) => self.frames.get_mut(index),
+        };
+        frame.map(Arc::make_mut)
+    }
+
     /// Returns `true` if the image was originally uploaded as 24-bit RGB (`f=24`).
     #[must_use]
     pub fn is_rgb(&self) -> bool {
@@ -134,7 +161,8 @@ impl Image {
         self.transient
     }
 
-    /// Returns how many times the image's pixels have been written (1 for upload, +1 per frame edit).
+    /// Returns how many times the displayed pixels have been written (1 for upload, +1 per change
+    /// to the root frame).
     #[must_use]
     pub fn version(&self) -> u64 {
         self.version
@@ -257,6 +285,7 @@ mod tests {
             width: 1,
             height: 1,
             rgba: Arc::new(vec![0; 4]),
+            frames: Vec::new(),
             rgb: false,
             transient: false,
             version: 1,

@@ -474,6 +474,128 @@ fn filter_alpha(columns: &Axis, line: &[[u8; 4]], out: &mut [[u64; 4]]) {
     }
 }
 
+/// Minimum source pixels per thread for [`shrink`] (about 0.2 ms of work).
+const SHRINK_PIXELS: u64 = 1 << 19;
+
+/// Output dimensions of [`shrink`] for a `size` image divided by `divisor`.
+#[must_use]
+pub fn shrunk(size: PixelSize, divisor: u32) -> PixelSize {
+    PixelSize::new(size.width.div_ceil(divisor), size.height.div_ceil(divisor))
+}
+
+/// Downscales an image's width and height by an integer factor.
+///
+/// Each `divisor` × `divisor` block of pixels is averaged into one output pixel, preserving
+/// repeating patterns so images with sharp edges compress much better than with fractional
+/// scaling ratios. Blocks along the right and bottom edges may be smaller when `size` is not
+/// evenly divisible by `divisor`.
+///
+/// `src` holds straight-alpha RGBA8 pixels of dimensions `size`, with rows `stride` bytes apart.
+/// `dst` receives the tightly packed output of size [`shrunk`]. Set `opaque` to `true` when every
+/// source pixel is opaque. Large images are processed across multiple threads.
+///
+/// ```
+/// use tgk_core::PixelSize;
+/// use tgk_core::kernel::{shrink, shrunk};
+///
+/// // Three gray pixels in a row; the last forms a 1-pixel partial block.
+/// let row = [10, 10, 10, 255, 20, 20, 20, 255, 90, 90, 90, 255];
+/// let size = PixelSize::new(3, 1);
+/// assert_eq!(shrunk(size, 2), PixelSize::new(2, 1));
+/// let mut half = [0; 8];
+/// shrink(&row, 12, size, 2, true, &mut half);
+/// assert_eq!(half, [15, 15, 15, 255, 90, 90, 90, 255]);
+/// ```
+///
+/// # Panics
+///
+/// Panics if `size` is empty, `divisor` is zero, or a buffer does not match the expected size.
+pub fn shrink(
+    src: &[u8],
+    stride: usize,
+    size: PixelSize,
+    divisor: u32,
+    opaque: bool,
+    dst: &mut [u8],
+) {
+    let small = shrunk(size, divisor);
+    assert!(!size.is_empty(), "cannot shrink an empty picture");
+    assert_eq!(
+        dst.len() as u64,
+        small.area() * 4,
+        "destination buffer length does not match {small} RGBA8 image"
+    );
+    let (height, divisor) = (size.height as usize, divisor as usize);
+    let len = size.width as usize * 4;
+    let out_len = small.width as usize * 4;
+    let threads = crate::parallel::share(size.area(), SHRINK_PIXELS);
+    let rows = (small.height as usize).div_ceil(threads);
+    let work = dst.chunks_mut(rows * out_len).enumerate();
+    crate::parallel::run_at_once(work, |(band, dst)| {
+        for (row, out) in (band * rows..).zip(dst.chunks_exact_mut(out_len)) {
+            let lines = row * divisor..((row + 1) * divisor).min(height);
+            let lines = lines.map(|line| src[line * stride..][..len].as_chunks::<4>().0);
+            match (divisor, opaque) {
+                (2, true) => shrink_row::<2, true>(lines, out),
+                (3, true) => shrink_row::<3, true>(lines, out),
+                (4, true) => shrink_row::<4, true>(lines, out),
+                (_, true) => average_squares::<true>(&lines, divisor, out),
+                (_, false) => average_squares::<false>(&lines, divisor, out),
+            }
+        }
+    });
+}
+
+/// Averages `K` × `K` pixel blocks across `lines`, specializing on `K` for faster codegen.
+fn shrink_row<'a, const K: usize, const OPAQUE: bool>(
+    lines: impl Iterator<Item = &'a [[u8; 4]]> + Clone,
+    out: &mut [u8],
+) {
+    let mut rows: [&[[u8; 4]]; K] = [&[]; K];
+    let mut count = 0;
+    for (row, line) in rows.iter_mut().zip(lines.clone()) {
+        *row = line;
+        count += 1;
+    }
+    let width = rows[0].len();
+    let whole = if count == K { width / K } else { 0 };
+    let (squares, rest) = out.split_at_mut(whole * 4);
+    let area = (K * K) as u64;
+    for (column, out) in squares.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let mut sums = [0_u32; 4];
+        for row in rows {
+            for pixel in &row[column * K..][..K] {
+                accumulate::<OPAQUE>(&mut sums, 1, *pixel);
+            }
+        }
+        *out = finish::<OPAQUE>(sums.map(u64::from), area);
+    }
+    average_squares::<OPAQUE>(&lines.map(|line| &line[whole * K..]), K, rest);
+}
+
+/// Averages blocks up to `side` pixels wide across `lines`, handling partial edge blocks.
+fn average_squares<'a, const OPAQUE: bool>(
+    lines: &(impl Iterator<Item = &'a [[u8; 4]]> + Clone),
+    side: usize,
+    out: &mut [u8],
+) {
+    for (column, out) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let (mut sums, mut count) = ([0_u64; 4], 0);
+        for line in lines.clone() {
+            let end = ((column + 1) * side).min(line.len());
+            for pixel in &line[column * side..end] {
+                let mut square = [0; 4];
+                accumulate::<OPAQUE>(&mut square, 1, *pixel);
+                for (sum, value) in sums.iter_mut().zip(square) {
+                    *sum += u64::from(value);
+                }
+                count += 1;
+            }
+        }
+        *out = finish::<OPAQUE>(sums, count);
+    }
+}
+
 #[inline]
 fn accumulate<const OPAQUE: bool>(sums: &mut [u32; 4], weight: u32, pixel: [u8; 4]) {
     if OPAQUE {
@@ -595,6 +717,47 @@ mod tests {
                 downscaler.run(&src, &mut fast, PixelFormat::Rgba8, !translucent);
                 let exact = reference::downscale(&src, src_size, dst_size, PixelFormat::Rgba8);
                 assert_eq!(fast, exact, "{factor}× box, translucent: {translucent}");
+            }
+        }
+    }
+
+    #[test]
+    fn shrinking_averages_squares_cut_short_at_the_edges() {
+        let mut rng = Rng::new(0x5eed_0203);
+        for divisor in [2, 3, 4, 5] {
+            for (width, height) in [(21, 10), (20, 12), (1, 1), (3, 70), (1500, 900)] {
+                for opaque in [false, true] {
+                    let size = PixelSize::new(width, height);
+                    // Pad each row by three extra pixels to exercise non-tight strides.
+                    let padded = PixelSize::new(width + 3, height);
+                    let src = image(&mut rng, padded, !opaque);
+                    let small = shrunk(size, divisor);
+                    let mut shrunken = vec![0; usize::try_from(small.area()).unwrap() * 4];
+                    let stride = padded.width as usize * 4;
+                    shrink(&src, stride, size, divisor, opaque, &mut shrunken);
+                    let at = |x: u32, y: u32| {
+                        let start = y as usize * stride + x as usize * 4;
+                        <[u8; 4]>::try_from(&src[start..start + 4]).unwrap()
+                    };
+                    // Spot-check large images and verify every pixel of small ones.
+                    let step = small.width / 40 + 1;
+                    for (x, y) in (0..small.height)
+                        .step_by(step as usize)
+                        .flat_map(|y| (0..small.width).step_by(step as usize).map(move |x| (x, y)))
+                    {
+                        let columns = x * divisor..((x + 1) * divisor).min(width);
+                        let rows = y * divisor..((y + 1) * divisor).min(height);
+                        let part =
+                            PixelSize::new(columns.end - columns.start, rows.end - rows.start);
+                        let square: Vec<u8> = rows
+                            .flat_map(|y| columns.clone().flat_map(move |x| at(x, y)))
+                            .collect();
+                        let one = PixelSize::new(1, 1);
+                        let exact = reference::downscale(&square, part, one, PixelFormat::Rgba8);
+                        let shown = &shrunken[(y * small.width + x) as usize * 4..][..4];
+                        assert_eq!(shown, exact, "({x}, {y}) of {size} by {divisor}");
+                    }
+                }
             }
         }
     }

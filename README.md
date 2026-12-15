@@ -122,7 +122,7 @@ tg serve    # JSON-lines rendering server for external apps and plugins
 
 Run `tg --help` or `tg <command> --help` for the full list of options.
 
-**SSH & tmux friendly:** Over slow connections like SSH, tgk measures throughput automatically, scales frames down during heavy motion so interaction stays responsive, and sharpens back to full resolution as soon as things settle. Inside tmux (with `allow-passthrough on`), it renders through Unicode placeholders so images scroll naturally with your pane.
+**SSH & tmux friendly:** Over SSH, tgk sends only what changes and moves scrolled or dragged content inside the terminal. Scrolling pages, maps, and animated dashboards stay sharp at 50 to 60 FPS on a 30 Mbit/s connection. On slower connections, tgk sends as much detail as the link can carry and sharpens the image as soon as things settle. Inside tmux (with `allow-passthrough on`), it renders through Unicode placeholders so images scroll naturally with your pane.
 
 ## Building with the tgk library
 
@@ -178,7 +178,8 @@ tgk builds on the [Terminal Graphics Protocol](https://sw.kovidgoyal.net/kitty/g
 - **Out-of-process browser engine via a thin C++ shim:** Web pages, WebGL, charts, SVGs, and non-PNG images are rendered by [Ladybird](https://github.com/LadybirdBrowser/ladybird) inside a lightweight C++ host process (`tgk-ladybird-host`). Frames stream into tgk's Rust presentation engine through a shared-memory ring buffer, while input events and navigation travel over a compact binary socket protocol. The reference `tg` cli bundles the Ladybird runtime so everything works out of the box.
 - **Vectorized pixel kernels (SIMD / NEON):** Every frame runs through fixed-width, auto-vectorized Rust kernels (compiling down to NEON on Apple silicon and SIMD on x86-64) for pixel format conversion, damage comparison, fixed-point sRGB-to-Display P3 color correction, and multi-threaded area-averaging downscaling without per-frame heap churn.
 - **Tile-based presentation & adaptive resolution:** tgk diffs incoming frames against a shadow buffer to upload only what changed. Localized updates switch to a grid of cell-aligned ~256 px tiles inside synchronized terminal updates; heavy full-screen motion uses double-buffered atomic swaps and dynamic resolution scaling, sharpening right back to native 1:1 pixels once motion settles.
-- **Zero-copy SHM transport with automatic fallbacks:** At startup, tgk probes the terminal and picks the fastest available path: POSIX shared memory (`shm`) locally to avoid base64 encoding overhead, falling back transparently to temp files or zlib-compressed inline escape sequences over SSH, and Unicode placeholders inside tmux.
+- **Zero-copy SHM transport with automatic fallbacks:** At startup, tgk probes the terminal and picks the fastest available path: POSIX shared memory (`shm`) locally to avoid base64 encoding overhead, falling back transparently to temp files or inline escape sequences over SSH, and Unicode placeholders inside tmux.
+- **Bandwidth-aware updates over SSH:** tgk detects content that moved between frames, copies it inside the terminal, and sends only the remaining pixels as compact palette PNGs. It paces frames using measured throughput and latency so they don't queue up, and refines anything sent with reduced colors or resolution once it holds still.
 
 ## Building from source
 

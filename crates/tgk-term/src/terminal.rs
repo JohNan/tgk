@@ -9,7 +9,7 @@ use std::time::Duration;
 use rustix::termios::Termios;
 use tgk_protocol::sequence;
 
-use crate::capabilities::Capabilities;
+use crate::capabilities::{Capabilities, Environment};
 use crate::event::{BatchId, EventSink};
 use crate::input::{DEFAULT_PASTE_LIMIT, Decoder};
 use crate::mode::{ActiveModes, Mode, write_undo};
@@ -22,10 +22,19 @@ use crate::{probe, restore};
 /// Guards against opening more than one [`Terminal`] session per process.
 static OPEN: AtomicBool = AtomicBool::new(false);
 
+/// Default startup probe timeout for a local terminal.
+const PROBE_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// Default startup probe timeout in an SSH session, where network round-trip latency adds to
+/// terminals that can take up to 300 ms to respond locally. Only an unresponsive terminal waits
+/// the full timeout.
+const REMOTE_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+
 /// Configuration options for opening a [`Terminal`] session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Options {
-    probe_timeout: Duration,
+    /// `None` selects [`PROBE_TIMEOUT`] locally or [`REMOTE_PROBE_TIMEOUT`] over SSH.
+    probe_timeout: Option<Duration>,
     escape_timeout: Duration,
     paste_limit: usize,
     close_timeout: Duration,
@@ -34,7 +43,7 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
-            probe_timeout: Duration::from_millis(500),
+            probe_timeout: None,
             escape_timeout: Duration::from_millis(50),
             paste_limit: DEFAULT_PASTE_LIMIT,
             close_timeout: Duration::from_millis(500),
@@ -43,10 +52,11 @@ impl Default for Options {
 }
 
 impl Options {
-    /// Sets how long the startup capability probe waits for terminal replies (default: 500 ms).
+    /// Sets how long the startup capability probe waits for terminal replies (default: 500 ms
+    /// locally, or 2 s in an SSH session).
     #[must_use]
     pub fn probe_timeout(mut self, timeout: Duration) -> Self {
-        self.probe_timeout = timeout;
+        self.probe_timeout = Some(timeout);
         self
     }
 
@@ -208,7 +218,14 @@ impl Terminal {
         sink: S,
     ) -> Result<Self, (Tty, OpenError)> {
         let mut decoder = Decoder::with_paste_limit(options.paste_limit);
-        let (capabilities, pending) = probe::run(&tty, options.probe_timeout, &mut decoder);
+        let timeout = options.probe_timeout.unwrap_or_else(|| {
+            if Environment::current().ssh {
+                REMOTE_PROBE_TIMEOUT
+            } else {
+                PROBE_TIMEOUT
+            }
+        });
+        let (capabilities, pending) = probe::run(&tty, timeout, &mut decoder);
         decoder.set_extended_cursor_reports(capabilities.extended_cursor_reports);
         decoder.set_mouse_point_scale(capabilities.mouse_point_scale());
         let duplicate = |tty: &Tty| {

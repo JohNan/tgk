@@ -99,6 +99,7 @@ Graphics          Kitty graphics protocol
   temporary file  works
   file            works
   inline          works
+  image updates   PNG ✓, partial edits ✓, PNG edits ✓, copies ✓
   feature queries not supported
 Modes             pixel mouse (1016) ✓, synchronized output (2026) ✓, in-band resize (2048) ✓
                   color-scheme reports (2031) ✓, visibility reports (2033) ✓, focus reports (1004) ✓
@@ -122,7 +123,7 @@ fn reports_iterm2_cells_from_the_window_size() {
     // iTerm2 3.7 reports cells in points, while its window size is in device pixels.
     let report = plain(&without_host(Profile::iterm2(), &["doctor"]));
     for line in [
-        "Terminal          iTerm2 3.7.9\n",
+        "Terminal          iTerm2 3.7.10\n",
         "Size              80×24 cells, cell 14×34 px (from window size; terminal reported 7×17 \
          px), text area 560×408 px\n",
         "Pixel ratio       2 (estimated from cell height)\n",
@@ -217,7 +218,7 @@ fn reports_kitty_as_json() {
     let compact: String = report.split_whitespace().collect();
     for part in [
         r#""identity":{"name":"kitty","version":"0.51.1"}"#,
-        r#""feature_queries":{"action":"f","keys":{"r":"1","X":"1"}}"#,
+        r#""feature_queries":[{"action":"T","keys":{"f":"100","N":"1","U":"1"}},{"action":"f","keys":{"r":"1","X":"1"}}]"#,
         r#""keyboard":{"supported_flags":31,"current_flags":0}"#,
         r#""ladybird":{"available":false,"reason":"thereisnoLadybirdhostat/nonexistent/tgk-ladybird-host"}"#,
         r#""color_correction":{"asked":"auto","in_effect":"off"}"#,

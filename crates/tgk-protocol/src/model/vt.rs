@@ -134,6 +134,7 @@ impl<M: Media> Model<M> {
             (None, [], b'K') => self.erase_line(params.value(0).unwrap_or(0)),
             (None, [], b'm') => select_graphic_rendition(&mut self.cursor.pen, params),
             (None, [], b'c') if params.value(0).unwrap_or(0) == 0 => {
+                self.identified = true;
                 self.replies.extend_from_slice(DEVICE_ATTRIBUTES);
             }
             (None, [], b'n') => match params.value(0) {

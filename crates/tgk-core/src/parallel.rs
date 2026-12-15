@@ -3,6 +3,7 @@
 //! Call [`share`] to decide how many worker threads a workload warrants, then pass the work
 //! chunks to [`run_at_once`] to execute them in parallel.
 
+use std::ops::Range;
 use std::sync::OnceLock;
 
 /// Upper bound on threads used by a single frame-processing stage.
@@ -23,6 +24,17 @@ pub fn share(work: u64, least: u64) -> usize {
     usize::try_from(work / least.max(1))
         .unwrap_or(usize::MAX)
         .clamp(1, threads().min(MOST_THREADS))
+}
+
+/// Splits `0..len` into `count` ranges that differ by at most one in length, in order.
+///
+/// ```
+/// use tgk_core::parallel::split;
+///
+/// assert_eq!(split(10, 3).collect::<Vec<_>>(), [0..3, 3..6, 6..10]);
+/// ```
+pub fn split(len: usize, count: usize) -> impl ExactSizeIterator<Item = Range<usize>> + Clone {
+    (0..count).map(move |index| len * index / count..len * (index + 1) / count)
 }
 
 /// Runs `job` on every item in parallel using scoped threads, returning once all finish.

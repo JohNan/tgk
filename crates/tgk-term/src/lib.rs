@@ -34,8 +34,8 @@ mod tty;
 mod writer;
 
 pub use crate::capabilities::{
-    Capabilities, Environment, GhosttyApp, Graphics, KeyboardSupport, PROBED_MODES, ProbeReport,
-    Report, Tmux, Tone, Transport,
+    Capabilities, Environment, GhosttyApp, Graphics, ImageUpdates, KeyboardSupport, PROBED_MODES,
+    ProbeReport, Report, Tmux, Tone, Transport,
 };
 pub use crate::event::{BatchId, EventSink, Signal, TermEvent};
 pub use crate::mode::Mode;

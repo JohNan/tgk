@@ -10,8 +10,9 @@ use std::time::Duration;
 
 use tgk_core::{AlphaMode, CellPos, FrameBuffer, GridSize, PixelPoint, PixelRect, RegionScratch};
 
-use super::tests::{CELL, Link, Rig, pattern, run_motion, scaling};
+use super::tests::{CELL, Link, Rig, SURFACE, pattern, run_motion, scaling, updates};
 use super::*;
+use crate::test_rng::Rng;
 
 /// A test of each name, which runs `check` through `Transport::$transport` with the arguments
 /// that follow it.
@@ -84,14 +85,6 @@ fn end(rig: &mut Rig) {
     assert_eq!(rig.model.media().0.shared_memory_count(), 0);
     assert_eq!(rig.model.media().0.file_count(), 0);
 }
-
-/// The surface the synthetic pictures are shown on: 20×6 cells at column 2, row 1, 160×96
-/// pixels.
-const SURFACE: Geometry = Geometry {
-    origin: CellPos::new(2, 1),
-    cells: GridSize::new(20, 6),
-    cell: CELL,
-};
 
 /// A picture: a [`pattern`], opaque or translucent, with small patches of others over it.
 #[derive(Debug, Clone)]
@@ -250,16 +243,16 @@ tests! {
     inline_automatic_translucent: Inline, Layouts::Automatic, true;
 }
 
-/// Full motion over a slow link through `transport`: scaled frames while it moves, then the
-/// full-resolution picture, exactly, once it stops.
-fn scaled_then_refined(transport: Transport) {
+/// Sends full motion over `transport` at `throughput` bytes per second, expecting scaled frames
+/// during motion and an exact full-resolution image once it stops.
+fn scaled_then_refined(transport: Transport, throughput: f64) {
     let mut rig = scaling(transport);
-    let mut link = Link::new(2e6, Duration::from_micros(300), rig.now);
+    let mut link = Link::new(throughput, Duration::from_micros(300), rig.now);
     let run = run_motion(
         &mut rig,
         &mut link,
         Duration::from_millis(600),
-        Duration::from_millis(900),
+        Duration::from_millis(1800),
     );
     assert!(
         run.sent.iter().any(|&(_, scale)| scale < 1.0),
@@ -273,9 +266,240 @@ fn scaled_then_refined(transport: Transport) {
 
 tests! {
     scaled_then_refined:
-    shared_memory_scaled_then_refined: SharedMemory;
-    temporary_files_scaled_then_refined: TempFile;
-    inline_scaled_then_refined: Inline;
+    shared_memory_scaled_then_refined: SharedMemory, 2e6;
+    temporary_files_scaled_then_refined: TempFile, 2e6;
+    inline_scaled_then_refined: Inline, 250e3;
+}
+
+/// Surface for scrolling and movement tests: 36×14 cells at column 3, row 2 (288×224 pixels).
+const MOVING_SURFACE: Geometry = Geometry {
+    origin: CellPos::new(3, 2),
+    cells: GridSize::new(36, 14),
+    cell: CELL,
+};
+
+/// Mutable premultiplied BGRA scene updated step by step during conformance tests.
+struct Scene {
+    size: PixelSize,
+    pixels: Vec<[u8; 4]>,
+    /// When true, every painted region is opaque.
+    opaque: bool,
+    rng: Rng,
+}
+
+impl Scene {
+    fn new(size: PixelSize, seed: u64) -> Self {
+        let mut scene = Self {
+            size,
+            pixels: vec![[0; 4]; size.width as usize * size.height as usize],
+            opaque: seed % 4 < 2,
+            rng: Rng::new(seed),
+        };
+        scene.paint(PixelRect::from_size(size));
+        scene
+    }
+
+    /// Returns a random rectangle inside the scene, up to `most` pixels on each side.
+    fn rect(&mut self, most: u32) -> PixelRect {
+        let width = 1 + self.rng.below(most.min(self.size.width));
+        let height = 1 + self.rng.below(most.min(self.size.height));
+        let x = self.rng.below(self.size.width - width + 1);
+        let y = self.rng.below(self.size.height - height + 1);
+        PixelRect::new(x, y, width, height)
+    }
+
+    /// Fills `rect` with synthetic text-like strokes, a gradient, or noise (opaque or translucent).
+    fn paint(&mut self, rect: PixelRect) {
+        let kind = self.rng.below(4);
+        let seed = self.rng.byte();
+        let clear = self.rng.below(4) == 0 && !self.opaque;
+        let alpha = if clear { 128 } else { 255 };
+        for y in rect.y..rect.bottom() {
+            for x in rect.x..rect.right() {
+                let byte = |value: u32| value.to_le_bytes()[0];
+                let color = match kind {
+                    // Flat background with scattered strokes.
+                    0 | 1 if self.rng.below(6) > 0 => [seed, 240, 250],
+                    0 | 1 => [seed, byte(x % 3 * 90), byte(y % 5 * 40)],
+                    2 => [byte(x / 2), byte(y / 2), seed],
+                    _ => [self.rng.byte(), self.rng.byte(), self.rng.byte()],
+                };
+                self.pixels[(y * self.size.width + x) as usize] = premultiplied(color, alpha);
+            }
+        }
+    }
+
+    /// Scrolls `rect` horizontally or vertically by up to 30 pixels and fills the revealed area.
+    fn scroll(&mut self, rect: PixelRect) {
+        let by = self.rng.below(61).cast_signed() - 30;
+        if self.rng.below(4) == 0 {
+            self.shift(rect, (by, 0));
+        } else {
+            self.shift(rect, (0, by));
+        }
+    }
+
+    /// Shifts `rect` by `(dx, dy)` (copying each pixel from `(x + dx, y + dy)`) and fills exposed
+    /// pixels with random colors.
+    fn shift(&mut self, rect: PixelRect, (dx, dy): (i32, i32)) {
+        let before = self.pixels.clone();
+        let at = |x: u32, y: u32| (y * self.size.width + x) as usize;
+        for y in rect.y..rect.bottom() {
+            for x in rect.x..rect.right() {
+                let source = x.checked_add_signed(dx).zip(y.checked_add_signed(dy));
+                let source = source.filter(|&(x, y)| rect.contains(PixelPoint::new(x, y)));
+                self.pixels[at(x, y)] = match source {
+                    Some((x, y)) => before[at(x, y)],
+                    None => [self.rng.byte(), self.rng.byte(), self.rng.byte(), 255],
+                };
+            }
+        }
+    }
+
+    fn frame(&self) -> FrameBuffer {
+        let pixels = self.pixels.as_flattened().to_vec();
+        let mut frame = FrameBuffer::from_pixels(
+            pixels,
+            self.size,
+            PixelFormat::Bgra8,
+            AlphaMode::Premultiplied,
+        )
+        .unwrap();
+        frame.damage_mut().set_rect(PixelRect::from_size(self.size));
+        frame
+    }
+}
+
+/// Counts how often updates used advanced delivery paths.
+#[derive(Debug, Default)]
+struct Forms {
+    /// Updates that copied moved pixels within the terminal.
+    reused: usize,
+    /// Updates that sent lower-resolution patches.
+    coarse: usize,
+    /// Updates that placed overlay patches on top of the image.
+    laid: usize,
+}
+
+/// Runs random scrolls, edits, and pauses for a terminal supporting `updates` at varying link
+/// speeds, verifying the final image is exact once the surface settles.
+fn changes_conform(updates: ImageUpdates, seed: u64, forms: &mut Forms) {
+    let mut rig = Rig::with(
+        Transport::Inline,
+        MOVING_SURFACE,
+        Config {
+            tile_size: 96,
+            updates,
+            scale: ScaleConfig {
+                enabled: seed.is_multiple_of(2),
+                ..ScaleConfig::default()
+            },
+            ..Config::default()
+        },
+    );
+    // Allow overlay patches, as an application does when no other surface overlaps this one.
+    rig.presenter.allow_overlays(true);
+    let size = MOVING_SURFACE.size();
+    let mut scene = Scene::new(size, seed);
+    rig.show(scene.frame());
+    // Simulated link throughput estimate (100 KB/s to 10 MB/s).
+    let mut throughput = 1e5;
+    for step in 0..40 {
+        match scene.rng.below(16) {
+            0 => scene.paint(PixelRect::from_size(size)),
+            1..=5 => {
+                for _ in 0..scene.rng.below(6) {
+                    let rect = scene.rect(90);
+                    scene.paint(rect);
+                }
+            }
+            6..=12 => {
+                let rect = if scene.rng.below(2) == 0 {
+                    PixelRect::from_size(size)
+                } else {
+                    PixelRect::new(30, 20, 230, 190)
+                };
+                scene.scroll(rect);
+                if scene.rng.below(3) == 0 {
+                    let rect = scene.rect(60);
+                    scene.paint(rect);
+                }
+            }
+            13 => throughput = [1e5, 1e6, 1e7][scene.rng.below(3) as usize],
+            14 => rig.presenter.forget_images(),
+            _ => {
+                rig.settle();
+                rig.assert_shows(&scene.frame());
+            }
+        }
+        if scene.rng.below(8) == 0 {
+            // Advance the clock to trigger a periodic check that the terminal still has the image.
+            rig.now += Duration::from_secs(1);
+        }
+        if let Some(sent) = rig.show(scene.frame()) {
+            // An update that reuses moved pixels copies them into place and then copies the result
+            // to the displayed frame, so it uses more than one copy command.
+            let commands = rig.commands();
+            let copies = commands.iter().filter(|(action, _)| *action == 'c');
+            let whole = commands.iter().any(|(action, _)| *action == 'T');
+            forms.reused += usize::from(copies.count() > 1);
+            forms.coarse += usize::from(sent.scale < 1.0 && !whole);
+            let laid = commands.iter().any(|(action, _)| *action == 'p');
+            forms.laid += usize::from(laid);
+        }
+        rig.presenter.estimates = Estimates::measured(throughput);
+        assert!(rig.errors.is_empty(), "step {step}: {:?}", rig.errors);
+    }
+    rig.settle();
+    rig.assert_shows(&scene.frame());
+    end(&mut rig);
+}
+
+#[test]
+fn content_moves_unharmed_while_the_image_is_checked_for() {
+    let mut rig = Rig::with(Transport::Inline, MOVING_SURFACE, Config::default());
+    let size = MOVING_SURFACE.size();
+    let mut scene = Scene::new(size, 1);
+    rig.show_exactly(scene.frame());
+    // Shift by whole blocks so only the newly exposed area is refined later, not the moved content.
+    for distance in [(-64, 0), (0, -64), (-64, -64)] {
+        // This update moves the top-left corner elsewhere and overwrites (0, 0) to check that the
+        // terminal still has the image. The moved content must not pick up that overwritten pixel.
+        rig.now += Duration::from_secs(2);
+        scene.shift(PixelRect::from_size(size), distance);
+        rig.show(scene.frame());
+        let commands = String::from_utf8_lossy(&rig.batch).into_owned();
+        assert!(commands.contains("a=c") && commands.contains("s=1,v=1"));
+        rig.settle();
+        rig.assert_shows(&scene.frame());
+    }
+}
+
+#[test]
+fn changes_over_a_link_conform() {
+    let mut forms = Forms::default();
+    for seed in 0..8 {
+        changes_conform(ImageUpdates::ALL, seed, &mut forms);
+    }
+    assert!(forms.reused > 50 && forms.coarse > 10, "{forms:?}");
+}
+
+#[test]
+fn changes_over_a_link_conform_without_every_update() {
+    let terminals = [
+        updates([false, false, false, false]),
+        updates([true, false, false, false]),
+        updates([false, true, false, false]),
+        updates([true, true, false, true]),
+        updates([true, true, true, false]),
+    ];
+    let mut forms = Forms::default();
+    for (index, updates) in (1..).zip(terminals) {
+        for seed in [0, 1, 3] {
+            changes_conform(updates, 100 * index + seed, &mut forms);
+        }
+    }
+    assert!(forms.laid > 10, "{forms:?}");
 }
 
 /// The surface the charts are shown on: 43×16 cells at column 1, row 1, 344×256 pixels, as

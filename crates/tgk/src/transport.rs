@@ -18,14 +18,11 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use miniz_oxide::deflate::core::{
-    CompressorOxide, TDEFLFlush, TDEFLStatus, compress, create_comp_flags_from_zip_params,
-};
-use miniz_oxide::{MZ_ADLER32_INIT, mz_adler32_oxide};
 use tgk_core::{PixelSize, parallel};
 use tgk_protocol::kitty::{Medium, Pixels, TEMPORARY_FILE_MARKER};
 use tgk_term::Graphics;
 
+use crate::deflate::{self, Part};
 use crate::shm;
 
 /// Medium used to transfer pixel data to the terminal.
@@ -271,13 +268,9 @@ impl Staged<'_> {
         }
     }
 
-    pub(crate) fn pixels(&self, size: PixelSize, rgb: bool) -> Pixels<'_> {
-        let medium = self.medium();
-        let pixels = if rgb {
-            Pixels::rgb(size.width, size.height, medium)
-        } else {
-            Pixels::rgba(size.width, size.height, medium)
-        };
+    /// Wraps the staged buffer as straight-alpha RGBA pixels of `size`.
+    pub(crate) fn pixels(&self, size: PixelSize) -> Pixels<'_> {
+        let pixels = Pixels::rgba(size.width, size.height, self.medium());
         if self.is_compressed() {
             pixels.compressed()
         } else {
@@ -306,11 +299,8 @@ impl Staged<'_> {
 /// Payloads smaller than 4 KiB fit in one inline chunk anyway, so skip zlib overhead.
 const COMPRESS_MIN: usize = 4096;
 
-/// Default fast zlib level for inline transport (~1.7 GB/s on web pages, ~240 MB/s on photos).
-pub(crate) const FAST_COMPRESSION: u8 = 1;
-
-/// Slightly stronger zlib level for slow links (~2.5× slower, ~25% smaller on web pages).
-pub(crate) const SMALL_COMPRESSION: u8 = 2;
+/// Zlib level for raw inline data (~700 MB/s on web pages, ~100 MB/s on photos).
+const COMPRESSION: u8 = 2;
 
 pub(crate) struct Stager {
     transport: Transport,
@@ -320,82 +310,12 @@ pub(crate) struct Stager {
     directory: Option<PathBuf>,
     path: PathBuf,
     buffer: Vec<u8>,
-    /// Grow-only buffer for compressed inline output (valid slice is `..compressed_len`).
     compressed: Vec<u8>,
-    compressed_len: usize,
-    compressor: Option<Box<CompressorOxide>>,
     parts: Vec<Part>,
-    level: u8,
 }
 
 /// Minimum bytes per worker thread for parallel deflate (~256 KiB).
 const PART_LEN: u64 = 256 << 10;
-
-/// Per-thread raw deflate compressor for parallel zlib compression.
-struct Part {
-    compressor: Box<CompressorOxide>,
-    written: usize,
-    adler: u32,
-    done: bool,
-}
-
-impl Part {
-    fn new() -> Self {
-        Self {
-            // Raw deflate (window_bits = -15); parts are concatenated under one shared zlib header + Adler-32.
-            compressor: Box::new(CompressorOxide::new(create_comp_flags_from_zip_params(
-                i32::from(FAST_COMPRESSION),
-                -15,
-                0,
-            ))),
-            written: 0,
-            adler: MZ_ADLER32_INIT,
-            done: false,
-        }
-    }
-
-    fn compress(&mut self, data: &[u8], out: &mut [u8], level: u8, last: bool) {
-        self.compressor.reset();
-        self.compressor.set_compression_level_raw(level);
-        let flush = if last {
-            TDEFLFlush::Finish
-        } else {
-            TDEFLFlush::Sync
-        };
-        let (status, consumed, written) = compress(&mut self.compressor, data, out, flush);
-        self.done = consumed == data.len()
-            && match flush {
-                TDEFLFlush::Finish => status == TDEFLStatus::Done,
-                // If output completely filled `out`, `miniz_oxide` may still have buffered flush bytes.
-                _ => status == TDEFLStatus::Okay && written < out.len(),
-            };
-        self.written = written;
-        self.adler = mz_adler32_oxide(MZ_ADLER32_INIT, data);
-    }
-}
-
-/// Combines two consecutive Adler-32 checksums (equivalent to zlib's `adler32_combine`).
-fn adler32_combine(first: u32, second: u32, len: usize) -> u32 {
-    const BASE: u64 = 65_521;
-    let remainder = (len as u64) % BASE;
-    let mut low = u64::from(first & 0xffff);
-    let mut high = (remainder * low) % BASE;
-    low += u64::from(second & 0xffff) + BASE - 1;
-    high += u64::from(first >> 16) + u64::from(second >> 16) + BASE - remainder;
-    if low >= BASE {
-        low -= BASE;
-    }
-    if low >= BASE {
-        low -= BASE;
-    }
-    if high >= BASE << 1 {
-        high -= BASE << 1;
-    }
-    if high >= BASE {
-        high -= BASE;
-    }
-    u32::try_from(high << 16 | low).unwrap_or(0)
-}
 
 impl fmt::Debug for Stager {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -419,29 +339,18 @@ impl Stager {
             path: PathBuf::new(),
             buffer: Vec::new(),
             compressed: Vec::new(),
-            compressed_len: 0,
-            compressor: None,
             parts: Vec::new(),
-            level: FAST_COMPRESSION,
         }
-    }
-
-    pub(crate) fn set_compression_level(&mut self, level: u8) {
-        self.level = level;
-    }
-
-    pub(crate) fn transport(&self) -> Transport {
-        self.transport
     }
 
     pub(crate) fn mark(&self) -> u64 {
         self.next
     }
 
+    /// Stages `len` bytes written by `fill` for transfer to the terminal.
     pub(crate) fn stage(
         &mut self,
         len: usize,
-        compressible: bool,
         fill: impl FnOnce(&mut [u8]),
     ) -> Result<Staged<'_>, TransportError> {
         let size = || u32::try_from(len).map_err(|_| io::Error::from(io::ErrorKind::FileTooLarge));
@@ -488,99 +397,44 @@ impl Stager {
                 })
             }
             Transport::Inline => {
-                self.buffer.resize(len, 0);
-                fill(&mut self.buffer);
-                if compressible && len >= COMPRESS_MIN && self.compress() {
-                    Ok(Staged::Inline {
-                        data: &self.compressed[..self.compressed_len],
-                        compressed: true,
-                    })
-                } else {
-                    Ok(Staged::Inline {
-                        data: &self.buffer,
-                        compressed: false,
-                    })
-                }
+                let (data, compressed) = self.stage_inline(len, fill);
+                Ok(Staged::Inline { data, compressed })
             }
         }
     }
 
-    /// Compresses `self.buffer` into `self.compressed` if smaller, using parallel deflate for
-    /// large buffers.
-    fn compress(&mut self) -> bool {
-        let parts = parallel::share(self.buffer.len() as u64, PART_LEN);
-        if parts > 1 {
-            return self.compress_in_parts(parts);
-        }
-        let compressor = self.compressor.get_or_insert_with(|| {
-            Box::new(CompressorOxide::new(create_comp_flags_from_zip_params(
-                i32::from(FAST_COMPRESSION),
-                15, // Standard zlib stream (header + Adler-32 trailer).
-                0,
-            )))
-        });
-        compressor.reset();
-        compressor.set_compression_level_raw(self.level);
-        // If compressed output does not beat the uncompressed length, send raw bytes instead.
-        let room = self.buffer.len() - 1;
-        if self.compressed.len() < room {
-            self.compressed.resize(room, 0);
-        }
-        let (status, consumed, written) = compress(
-            compressor,
-            &self.buffer,
-            &mut self.compressed[..room],
-            TDEFLFlush::Finish,
-        );
-        if status == TDEFLStatus::Done && consumed == self.buffer.len() {
-            self.compressed_len = written;
-            true
+    /// Writes `len` bytes via `fill` for inline transfer, returning the payload and whether it was
+    /// compressed.
+    pub(crate) fn stage_inline(
+        &mut self,
+        len: usize,
+        fill: impl FnOnce(&mut [u8]),
+    ) -> (&[u8], bool) {
+        self.buffer.resize(len, 0);
+        fill(&mut self.buffer);
+        if len >= COMPRESS_MIN && self.compress() {
+            (&self.compressed, true)
         } else {
-            false
+            (&self.buffer, false)
         }
     }
 
-    /// Compresses `self.buffer` in `count` independent raw-deflate slices on worker threads, then
-    /// stitches them into a single valid zlib stream with a combined Adler-32 checksum.
-    fn compress_in_parts(&mut self, count: usize) -> bool {
-        let len = self.buffer.len().div_ceil(count);
-        let count = self.buffer.len().div_ceil(len);
+    /// Compresses `self.buffer` into `self.compressed` (in parallel when large), returning `true`
+    /// if the compressed output is smaller.
+    fn compress(&mut self) -> bool {
+        let count = parallel::share(self.buffer.len() as u64, PART_LEN);
         while self.parts.len() < count {
             self.parts.push(Part::new());
         }
-        // Reserve enough headroom per slice for incompressible data stored as raw deflate blocks.
-        let room = len + len / 64 + 64;
-        let end = 2 + count * room;
-        if self.compressed.len() < end {
-            self.compressed.resize(end, 0);
-        }
-        let level = self.level;
-        let work = self.parts[..count]
-            .iter_mut()
-            .zip(self.buffer.chunks(len))
-            .zip(self.compressed[2..end].chunks_mut(room))
-            .enumerate();
-        parallel::run_at_once(work, |(index, ((part, data), out))| {
-            part.compress(data, out, level, index + 1 == count);
+        let parts = &mut self.parts[..count];
+        let ranges = parallel::split(self.buffer.len(), count);
+        let work = ranges.zip(parts.iter_mut()).enumerate();
+        parallel::run_at_once(work, |(index, (range, part))| {
+            part.compress(&self.buffer[range], COMPRESSION, index + 1 == count);
         });
-        let parts = &self.parts[..count];
-        let total = 2 + parts.iter().map(|part| part.written).sum::<usize>() + 4;
-        if parts.iter().any(|part| !part.done) || total >= self.buffer.len() {
-            return false;
-        }
-        // Standard 32 KiB window, fastest-level zlib header.
-        self.compressed[..2].copy_from_slice(&[0x78, 0x01]);
-        let mut at = 2;
-        let mut adler = MZ_ADLER32_INIT;
-        for (index, (part, data)) in parts.iter().zip(self.buffer.chunks(len)).enumerate() {
-            let from = 2 + index * room;
-            self.compressed.copy_within(from..from + part.written, at);
-            at += part.written;
-            adler = adler32_combine(adler, part.adler, data.len());
-        }
-        self.compressed[at..at + 4].copy_from_slice(&adler.to_be_bytes());
-        self.compressed_len = total;
-        true
+        self.compressed.clear();
+        deflate::join(parts.iter(), &mut self.compressed);
+        self.compressed.len() < self.buffer.len()
     }
 
     pub(crate) fn release(&mut self, objects: Range<u64>) {
@@ -749,7 +603,7 @@ mod tests {
         let (mut stager, store) = new_stager(Transport::SharedMemory);
         let start = stager.mark();
         let prepared = stager
-            .stage(4, true, |bytes| bytes.copy_from_slice(b"rgba"))
+            .stage(4, |bytes| bytes.copy_from_slice(b"rgba"))
             .unwrap();
         let Staged::SharedMemory { name, len } = prepared else {
             panic!("{prepared:?}");
@@ -776,14 +630,14 @@ mod tests {
         let (mut stager, store) = new_stager(Transport::TempFile);
         let start = stager.mark();
         let path = match stager
-            .stage(3, true, |bytes| bytes.copy_from_slice(b"rgb"))
+            .stage(3, |bytes| bytes.copy_from_slice(b"rgb"))
             .unwrap()
         {
             Staged::TempFile { path, len: 3 } => PathBuf::from(OsStr::from_bytes(path)),
             other => panic!("{other:?}"),
         };
         assert!(path.to_string_lossy().contains(TEMPORARY_FILE_MARKER));
-        stager.stage(2, true, |bytes| bytes.fill(9)).unwrap();
+        stager.stage(2, |bytes| bytes.fill(9)).unwrap();
         {
             let objects = store.objects.lock().unwrap();
             assert_eq!(objects.files[&path], b"rgb");
@@ -808,20 +662,17 @@ mod tests {
         };
         let mut expected = vec![0; len];
         fill(&mut expected);
-        for level in [1, 2] {
-            stager.set_compression_level(level);
-            let prepared = stager.stage(len, true, fill).unwrap();
-            assert!(prepared.is_compressed());
-            let Staged::Inline { data, .. } = prepared else {
-                panic!("{prepared:?}");
-            };
-            assert!(data.len() < len / 4, "{} bytes", data.len());
-            let inflated = miniz_oxide::inflate::decompress_to_vec_zlib(data).unwrap();
-            assert!(inflated == expected, "level {level}");
-        }
+        let prepared = stager.stage(len, fill).unwrap();
+        assert!(prepared.is_compressed());
+        let Staged::Inline { data, .. } = prepared else {
+            panic!("{prepared:?}");
+        };
+        assert!(data.len() < len / 4, "{} bytes", data.len());
+        let inflated = miniz_oxide::inflate::decompress_to_vec_zlib(data).unwrap();
+        assert!(inflated == expected);
         // Noise does not shrink, in parts either.
         let mut rng = Rng::new(7);
-        let noise = stager.stage(len, true, |bytes| rng.fill(bytes)).unwrap();
+        let noise = stager.stage(len, |bytes| rng.fill(bytes)).unwrap();
         assert!(!noise.is_compressed());
     }
 
@@ -833,42 +684,17 @@ mod tests {
         let len = 6 << 20;
         let mut expected = vec![0x40; len];
         Rng::new(11).fill(&mut expected[..len / 8]);
-        for level in [1, 2] {
-            stager.set_compression_level(level);
-            let prepared = stager
-                .stage(len, true, |bytes| bytes.copy_from_slice(&expected))
-                .unwrap();
-            assert!(prepared.is_compressed(), "level {level}");
-            let Staged::Inline { data, .. } = prepared else {
-                panic!("{prepared:?}");
-            };
-            let inflated = miniz_oxide::inflate::decompress_to_vec_zlib(data)
-                .unwrap_or_else(|error| panic!("level {level}: {:?}", error.status));
-            assert!(inflated == expected, "level {level}");
-        }
-    }
-
-    #[test]
-    fn checksums_combine_as_one_over_the_whole() {
-        let data: Vec<u8> = (0..300_000_u32)
-            .map(|n| u8::try_from(n % 253).unwrap())
-            .collect();
-        let whole = mz_adler32_oxide(MZ_ADLER32_INIT, &data);
-        for split in [0, 1, 65_520, 65_521, 100_000, 299_999, 300_000] {
-            let (first, second) = data.split_at(split);
-            let combined = adler32_combine(
-                mz_adler32_oxide(MZ_ADLER32_INIT, first),
-                mz_adler32_oxide(MZ_ADLER32_INIT, second),
-                second.len(),
-            );
-            assert_eq!(combined, whole, "split at {split}");
-        }
+        let (data, compressed) = stager.stage_inline(len, |bytes| bytes.copy_from_slice(&expected));
+        assert!(compressed);
+        let inflated = miniz_oxide::inflate::decompress_to_vec_zlib(data)
+            .unwrap_or_else(|error| panic!("{:?}", error.status));
+        assert!(inflated == expected);
     }
 
     #[test]
     fn inline_data_is_compressed_when_that_shrinks_it() {
         let (mut stager, store) = new_stager(Transport::Inline);
-        let prepared = stager.stage(100_000, true, |bytes| bytes.fill(7)).unwrap();
+        let prepared = stager.stage(100_000, |bytes| bytes.fill(7)).unwrap();
         assert!(prepared.is_compressed());
         let Staged::Inline { data, .. } = prepared else {
             panic!("{prepared:?}");
@@ -876,23 +702,13 @@ mod tests {
         assert!(data.len() < 1000, "{} bytes", data.len());
         let inflated = miniz_oxide::inflate::decompress_to_vec_zlib(data).unwrap();
         assert_eq!(inflated, vec![7; 100_000]);
-        // Noise does not shrink; small data is not worth it; nor is data marked so.
+        // Noise does not compress, and small payloads skip compression.
         let mut rng = Rng::new(7);
-        let noise = stager.stage(10_000, true, |bytes| rng.fill(bytes)).unwrap();
+        let noise = stager.stage(10_000, |bytes| rng.fill(bytes)).unwrap();
         assert!(!noise.is_compressed());
         assert_eq!(noise.data_len(), 10_000);
-        assert!(
-            !stager
-                .stage(100, true, |bytes| bytes.fill(0))
-                .unwrap()
-                .is_compressed()
-        );
-        assert!(
-            !stager
-                .stage(9000, false, |bytes| bytes.fill(0))
-                .unwrap()
-                .is_compressed()
-        );
+        let small = stager.stage(100, |bytes| bytes.fill(0)).unwrap();
+        assert!(!small.is_compressed());
         assert_eq!(stager.mark(), 0, "inline data has no objects");
         assert_eq!(store.objects.lock().unwrap().removals, 0);
     }
@@ -901,13 +717,13 @@ mod tests {
     fn failures_name_the_transport_and_the_action() {
         let (mut stager, _) = new_stager(Transport::SharedMemory);
         let name = stager.name(0);
-        let prepared = stager.stage(1, true, |_| {}).unwrap();
+        let prepared = stager.stage(1, |_| {}).unwrap();
         assert!(
             matches!(prepared, Staged::SharedMemory { name: prepared, .. } if prepared == name)
         );
         // The same name again, as if the sequence had wrapped.
         stager.next = 0;
-        let error = stager.stage(1, true, |_| {}).unwrap_err();
+        let error = stager.stage(1, |_| {}).unwrap_err();
         assert_eq!(error.transport(), Transport::SharedMemory);
         assert!(
             error

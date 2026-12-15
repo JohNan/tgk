@@ -802,6 +802,133 @@ fn a_remote_terminal_gets_frames_inline() {
     assert!(output.contains("a=d,d=I,i="), "{output:?}");
 }
 
+/// Returns a solid frame with a small colored square in the top-left corner.
+fn with_corner(size: PixelSize, red: u8) -> FrameHandle {
+    let mut buffer = FrameBuffer::new(size, PixelFormat::Bgra8, AlphaMode::Premultiplied);
+    let width = size.width as usize;
+    let pixels = buffer.pixels_mut().as_chunks_mut::<4>().0;
+    for (index, pixel) in pixels.iter_mut().enumerate() {
+        let corner = index % width < 5 && index / width < 5;
+        *pixel = [9, 40, if corner { red } else { 20 }, 255];
+    }
+    buffer.damage_mut().set_rect(PixelRect::from_size(size));
+    FrameHandle::owned(buffer)
+}
+
+#[test]
+fn changes_never_cover_another_surface() {
+    // iTerm2 cannot edit images in place, so small updates are placed on top as overlay images.
+    let session = Harness::new(Profile::iterm2().over_ssh())
+        .run(|| {
+            let mut app = App::open(Options::default()).expect("the app opens");
+            let add = |app: &mut App, col, row, cols, rows, options| {
+                let region = CellRect::new(CellPos::new(col, row), GridSize::new(cols, rows));
+                app.add_surface(DisplayMode::Region(region), options, None)
+                    .expect("a surface")
+            };
+            let show = |app: &mut App, surface, red| {
+                let size = app.surface_size(surface).expect("its size");
+                app.present(surface, with_corner(size, red))
+                    .expect("presented");
+                assert!(app.flush(Duration::from_secs(5)).expect("flushed"));
+            };
+            let mark = |name: &str| {
+                print!("<{name}>");
+                std::io::stdout().flush().expect("flushed");
+            };
+            let usual = SurfaceOptions::default();
+            let chart = add(&mut app, 2, 2, 20, 8, usual);
+            let _beside = add(&mut app, 30, 2, 10, 8, usual);
+            show(&mut app, chart, 1);
+            mark("alone");
+            show(&mut app, chart, 2);
+            mark("covered");
+            let popup = add(&mut app, 10, 5, 20, 3, usual.z_index(1));
+            show(&mut app, popup, 1);
+            show(&mut app, chart, 3);
+            show(&mut app, chart, 4);
+            mark("uncovered");
+            app.remove_surface(popup).expect("removed");
+            show(&mut app, chart, 5);
+            show(&mut app, chart, 6);
+            mark("closing");
+            app.close().expect("closed");
+        })
+        .expect("the session starts");
+    let (outcome, output) = finish(session);
+    assert!(outcome.status.success(), "{output}");
+    let pictures_over = |from: &str, to: &str| {
+        let part = output.split(from).nth(1).expect("the marker");
+        let part = part.split(to).next().expect("the marker");
+        part.matches("\x1b_Ga=p,").count()
+    };
+    assert_eq!(pictures_over("<alone>", "<covered>"), 1, "{output:?}");
+    assert_eq!(pictures_over("<covered>", "<uncovered>"), 0, "{output:?}");
+    assert!(pictures_over("<uncovered>", "<closing>") > 0, "{output:?}");
+}
+
+#[test]
+fn embedded_surfaces_leave_an_exact_picture_behind() {
+    let session = Harness::new(Profile::ghostty().over_ssh())
+        .size(40, 12)
+        .run(|| {
+            let options = Options::default().color_correction(ColorCorrection::Off);
+            let mut app = App::open(options).expect("the app opens");
+            let surface = app
+                .add_surface(
+                    DisplayMode::Embedded { cols: 30, rows: 8 },
+                    SurfaceOptions::default(),
+                    None,
+                )
+                .expect("a surface");
+            let size = app.surface_size(surface).expect("its size");
+            let text = app.placeholder_text(surface).expect("its text");
+            print!("<picture>\x1b[1;1H{text}");
+            std::io::stdout().flush().expect("flushed");
+            // Noise has far more than 256 colors, and 20 ms is too short for normal refinement
+            // before close. Closing must still leave the exact image behind.
+            app.present(surface, noise(size)).expect("presented");
+            run_until(&mut app, Instant::now() + Duration::from_millis(20));
+            app.close().expect("closed");
+        })
+        .expect("the session starts");
+    let (outcome, output) = finish(session);
+    assert!(outcome.status.success(), "{output}");
+    let start = find(&outcome.output, b"<picture>").expect("the marker") + b"<picture>".len();
+    let geometry = tgk_protocol::model::Geometry {
+        cols: 40,
+        rows: 12,
+        cell_width: 16,
+        cell_height: 34,
+    };
+    let mut model = TerminalModel::with_media(geometry, Inflating);
+    model.feed(&outcome.output[start..]);
+    let canvas = model.rasterize(tgk_protocol::model::Area {
+        col: 0,
+        row: 0,
+        cols: 30,
+        rows: 8,
+    });
+    let expected = noise(PixelSize::new(canvas.width(), canvas.height()));
+    let expected = expected.view().to_straight_rgba().0;
+    assert!(canvas.pixels() == expected);
+}
+
+/// Returns an opaque frame of random colors.
+fn noise(size: PixelSize) -> FrameHandle {
+    let mut buffer = FrameBuffer::new(size, PixelFormat::Bgra8, AlphaMode::Premultiplied);
+    let mut state = 0x2545_f491_u32;
+    for pixel in buffer.pixels_mut().as_chunks_mut::<4>().0 {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        let [blue, green, red, _] = state.to_le_bytes();
+        *pixel = [blue, green, red, 255];
+    }
+    buffer.damage_mut().set_rect(PixelRect::from_size(size));
+    FrameHandle::owned(buffer)
+}
+
 #[test]
 fn synthetic_motion_is_presented_and_traced() {
     let session = Harness::new(Profile::ghostty())
@@ -907,20 +1034,50 @@ fn animations_are_played_by_the_terminal() {
     let (outcome, output) = finish(session);
     assert!(outcome.status.success(), "{output}");
     let root = output.find("\x1b_Ga=T").expect("the first frame");
-    let frame = output.find("\x1b_Ga=f").expect("the second frame");
-    let gap = output.find("\x1b_Ga=a,i=").expect("the first frame's gap");
+    // Search after the root frame because startup capability probing also sends `a=f` commands.
+    let after = |command: &str| output[root..].find(command).map(|at| root + at);
+    let frame = after("\x1b_Ga=f").expect("the second frame");
+    let gap = after("\x1b_Ga=a,i=").expect("the first frame's gap");
     assert!(root < frame && frame < gap, "{output:?}");
-    // Inline, over SSH, and as RGBA, the default format: animation frames keep their alpha
-    // channel.
+    // Over SSH, frames are sent inline as PNG to save bandwidth.
     let command = &output[root..root + output[root..].find(';').expect("its data")];
     assert!(
-        !command.contains(",f=") && !command.contains(",t="),
+        command.contains(",f=100,") && !command.contains(",t="),
         "{command:?}"
     );
     assert!(output[frame..].contains(",z=250,"), "{output:?}");
     assert!(output[gap..].contains(",r=1,z=100"), "{output:?}");
     // Played twice, which the protocol counts as three loops, and started.
     assert!(output.contains(",s=3,v=3"), "{output:?}");
+}
+
+#[test]
+fn where_the_terminal_plays_no_animations_the_first_frame_is_shown() {
+    // iTerm2 rejects animation commands with an error; showing the first frame must still succeed.
+    let session = Harness::new(Profile::iterm2().over_ssh())
+        .run(|| {
+            let mut app = App::open(Options::default()).expect("the app opens");
+            let first = solid(PixelSize::new(20, 10), 1);
+            let second = solid(PixelSize::new(20, 10), 2);
+            let frames = [
+                (first.view(), Duration::from_millis(100)),
+                (second.view(), Duration::from_millis(250)),
+            ];
+            print!("<showing>");
+            std::io::stdout().flush().expect("flushed");
+            app.show_animation(&frames, None, Fit::Shrink, None)
+                .expect("shown");
+            app.close().expect("closed");
+        })
+        .expect("the session starts");
+    let (outcome, output) = finish(session);
+    assert!(outcome.status.success(), "{output}");
+    let shown = &output[output.find("<showing>").expect("the marker")..];
+    assert_eq!(shown.matches("\x1b_Ga=T").count(), 1, "{shown:?}");
+    assert!(
+        !shown.contains("\x1b_Ga=f") && !shown.contains("\x1b_Ga=a"),
+        "{shown:?}"
+    );
 }
 
 #[test]
@@ -967,16 +1124,20 @@ fn colors_are_converted_when_asked() {
     let (outcome, output) = finish(session);
     assert!(outcome.status.success(), "{output}");
     assert!(output.ends_with("<off>"), "{output:?}");
-    let start = output.find("\x1b_Ga=T").expect("the picture");
+    let picture = inline_png(&output);
+    let red = [234, 51, 35, 255];
+    assert_eq!(picture.pixels().as_chunks().0, [red; 2], "in Display P3");
+}
+
+/// Decodes the first image in `output`, asserting it was sent inline as PNG.
+fn inline_png(output: &str) -> FrameBuffer {
+    let start = output.find("\x1b_Ga=T").expect("a picture");
     let (command, rest) = output[start..].split_once(';').expect("its data");
+    assert!(command.contains(",f=100,"), "{command:?}");
     let data = &rest[..rest.find("\x1b\\").expect("its end")];
-    assert!(command.contains(",f=24,"), "opaque, so RGB: {command:?}");
     let mut bytes = Vec::new();
     tgk::protocol::base64::decode(data.as_bytes(), &mut bytes).expect("base64");
-    if command.contains(",o=z") {
-        bytes = miniz_oxide::inflate::decompress_to_vec_zlib(&bytes).expect("zlib");
-    }
-    assert_eq!(bytes, [234, 51, 35, 234, 51, 35], "sRGB red in Display P3");
+    tgk::png::decode(&bytes).expect("a PNG file")
 }
 
 /// Stub renderer that records every received input and viewport update as a log line.
@@ -1901,7 +2062,7 @@ fn inside_tmux_inline_surfaces_are_shown_through_placeholder_text() {
     let image = output
         .find("\x1bPtmux;\x1b\x1b_Ga=T,")
         .expect("a wrapped image");
-    assert!(output[image..].contains(",U=1,"), "a virtual placement");
+    assert!(output[image..].contains(",U=1"), "a virtual placement");
     assert!(
         output[image..].contains("\x1bPtmux;\x1b\x1b[c\x1b\\"),
         "a wrapped fence"
@@ -2008,9 +2169,9 @@ fn placeholder_text_shows_pictures_when_asked() {
     // Not wrapped outside tmux; shrunk to ten cells of 16 pixels, and placed over the two rows
     // it covers.
     let start = output.find("\x1b_Ga=T").expect("an image");
-    let command = &output[start..start + output[start..].find("\x1b\\").expect("its end")];
-    assert!(command.contains(",s=160,v=40,"), "{command:?}");
+    let command = &output[start..start + output[start..].find(';').expect("its data")];
     assert!(command.contains(",c=10,r=2,U=1"), "{command:?}");
+    assert_eq!(inline_png(&output).size(), PixelSize::new(160, 40));
     assert!(!asks_where_the_cursor_is(&output), "{output:?}");
     let model = model_of(&outcome.output);
     // Fitted into 160×68 pixels, centered: rows 14 to 54 of the two cells' rows.
@@ -2086,11 +2247,35 @@ fn inside_tmux_closing_dialogs_and_menus_shows_the_picture_again() {
 fn pictures_shown_through_placeholder_text_stay_while_their_size_changes() {
     // Over SSH, dynamic resolution starts small and upgrades under the alternate image ID,
     // rewriting placeholders without ever blanking the surface.
-    let session = Harness::new(Profile::ghostty().over_ssh())
+    placeholder_text_stays(Profile::kitty().over_ssh(), true, |model| model, 2);
+}
+
+#[test]
+fn in_cmux_over_ssh_fullscreen_surfaces_show_through_placeholder_text() {
+    // Over SSH, cmux's environment variable isn't forwarded, and every frame is sent as a whole
+    // image. Each frame replaces the previous one under a single image ID so the placeholder text
+    // (which is as large as a small image) is written only once.
+    let profile = Profile::cmux().over_ssh();
+    let output = placeholder_text_stays(profile, false, TerminalModel::keeping_replaced_images, 1);
+    assert_eq!(output.matches('\u{10eeee}').count(), 40 * 12);
+}
+
+type TerminalModel = tgk_protocol::model::Model<Inflating>;
+
+/// Verifies that an animated fullscreen surface renders through placeholder text under `profile`
+/// (whether explicitly `asked` for or chosen automatically), uses `ids` image IDs, and never
+/// blanks in a model configured with `traits`. Returns the captured output.
+fn placeholder_text_stays(
+    profile: Profile,
+    asked: bool,
+    traits: fn(TerminalModel) -> TerminalModel,
+    ids: usize,
+) -> String {
+    let session = Harness::new(profile)
         .size(40, 12)
-        .run(|| {
+        .run(move || {
             let options = Options::default()
-                .placeholders(true)
+                .placeholders(asked)
                 .dynamic_resolution(tgk::DynamicResolution::On)
                 .color_correction(ColorCorrection::Off);
             let mut app = App::open(options).expect("the app opens");
@@ -2114,14 +2299,17 @@ fn pictures_shown_through_placeholder_text_stay_while_their_size_changes() {
     let tail = output.floor_char_boundary(output.len().saturating_sub(2000));
     assert!(outcome.status.success(), "{}", &output[tail..]);
     let stream = &outcome.output[..find(&outcome.output, b"<closing>").expect("the marker")];
-    let mut ids: Vec<&str> = output
+    let mut used: Vec<&str> = output
         .split("\x1b_Ga=T,i=")
         .skip(1)
         .filter_map(|rest| rest.split(',').next())
         .collect();
-    ids.sort_unstable();
-    ids.dedup();
-    assert_eq!(ids.len(), 2, "pictures under both ids: {ids:?}");
+    used.sort_unstable();
+    used.dedup();
+    assert_eq!(used.len(), ids, "{used:?}");
+    let virtual_ones = output.matches(",U=1,").count();
+    let placed = output.matches("\x1b_Ga=T,i=").count();
+    assert!(virtual_ones >= placed, "{virtual_ones} of {placed}");
     // After every frame from the first, the terminal shows the picture: in its middle cell.
     let geometry = tgk_protocol::model::Geometry {
         cols: 40,
@@ -2135,7 +2323,7 @@ fn pictures_shown_through_placeholder_text_stay_while_their_size_changes() {
         cols: 1,
         rows: 1,
     };
-    let mut model = tgk_protocol::model::Model::with_media(geometry, Inflating);
+    let mut model = traits(TerminalModel::with_media(geometry, Inflating));
     let first = find(stream, b"\x1b_Ga=T").expect("a picture");
     let mut fed = 0;
     let mut frames = 0;
@@ -2147,38 +2335,49 @@ fn pictures_shown_through_placeholder_text_stay_while_their_size_changes() {
         assert_eq!(center[3], 255, "the picture after frame {frames}");
     }
     assert!(frames > 2, "{frames} frames");
-    // No picture replaced another under its id in chunks, which would blank it meanwhile.
+    // No chunked upload replaced an image under its own ID unless the terminal keeps showing the
+    // old image until the new one finishes.
     model.feed(&stream[fed..]);
     assert_clean(&model, "the picture");
+    output
 }
 
-#[test]
-fn over_a_slow_link_motion_scales_down_and_is_refined_when_it_stops() {
-    // Simulated 1 MB/s, 20 ms RTT remote link: full-res motion frames take ~0.5 s, triggering
-    // downscaling during motion and full-res refinement once paused.
+/// Delivery stats from running an animation over a slow link and letting it settle.
+#[derive(Debug)]
+struct OverSlowLink {
+    /// Total frames sent during motion.
+    moving: f64,
+    /// Frames sent below full resolution during motion.
+    scaled: f64,
+    /// Frames whose terminal reply never arrived.
+    lost: f64,
+    /// Scale of the final frame after motion stops.
+    last: f64,
+}
+
+/// Runs `animate` on a fullscreen surface over a simulated 1 MB/s, 20 ms latency link, then lets
+/// it settle and returns the recorded delivery stats.
+fn over_a_slow_link(animate: fn(&mut App, tgk::SurfaceId, Instant)) -> OverSlowLink {
     let link = tgk::term::harness::Link {
         bytes_per_second: 1_000_000,
         latency: Duration::from_millis(20),
     };
     let session = Harness::new(Profile::ghostty().over_ssh())
-        .size(40, 12)
+        .size(20, 8)
         .link(link)
-        .run(|| {
+        .run(move || {
             let options = Options::default().dynamic_resolution(tgk::DynamicResolution::On);
             let mut app = App::open(options).expect("the app opens");
-            let (renderer, control) = tgk::SyntheticRenderer::new(tgk::Workload::Motion);
-            control.set_rate(Some(60.0));
             let surface = app
                 .add_surface(
                     DisplayMode::Fullscreen { chrome_rows: 0 },
                     SurfaceOptions::default(),
-                    Some(Box::new(renderer)),
+                    None,
                 )
                 .expect("a surface");
-            run_until(&mut app, Instant::now() + Duration::from_millis(3000));
-            control.set_paused(true);
-            let stopped = Instant::now();
-            run_until(&mut app, stopped + Duration::from_millis(2000));
+            let stopped = Instant::now() + Duration::from_millis(2000);
+            animate(&mut app, surface, stopped);
+            run_until(&mut app, Instant::now() + Duration::from_millis(1500));
             assert!(app.flush(Duration::from_secs(10)).expect("flushed"));
             let metrics = app.metrics(surface).expect("metrics");
             let records: Vec<_> = metrics.records().copied().collect();
@@ -2202,12 +2401,73 @@ fn over_a_slow_link_motion_scales_down_and_is_refined_when_it_stops() {
     let summary = &output[output.rfind("<moving").expect("a summary")..];
     let number = |label: &str| -> f64 {
         let start = summary.find(label).expect(label) + label.len();
-        summary[start..].split('>').next().unwrap().parse().unwrap()
+        let value = summary[start..].split('>').next().expect("a value");
+        value.parse().expect("a number")
     };
-    // Full motion over the link: most frames at a reduced resolution, every frame answered,
-    // and the picture at full resolution once the motion stopped.
-    assert!(number("<moving ") >= 10.0, "{summary}");
-    assert!(number("<scaled ") >= number("<moving ") / 2.0, "{summary}");
-    assert!(number("<lost ") == 0.0, "{summary}");
-    assert!((number("<last ") - 1.0).abs() < 1e-9, "{summary}");
+    OverSlowLink {
+        moving: number("<moving "),
+        scaled: number("<scaled "),
+        lost: number("<lost "),
+        last: number("<last "),
+    }
+}
+
+/// Presents frames at 30 fps until `stop`, calling `draw(pixel_index, width, frame_number)` for
+/// each pixel.
+fn animate(
+    app: &mut App,
+    surface: tgk::SurfaceId,
+    stop: Instant,
+    draw: impl Fn(usize, usize, u32) -> u32,
+) {
+    let size = app.surface_size(surface).expect("a surface");
+    let mut number = 0;
+    while Instant::now() < stop {
+        let next = Instant::now() + Duration::from_millis(33);
+        let mut frame = FrameBuffer::new(size, PixelFormat::Rgba8, AlphaMode::Straight);
+        let pixels = frame.pixels_mut().as_chunks_mut::<4>().0.iter_mut();
+        for (place, pixel) in pixels.enumerate() {
+            let color = draw(place, size.width as usize, number) | 0xff00_0000;
+            *pixel = color.to_le_bytes();
+        }
+        frame.damage_mut().set_rect(PixelRect::from_size(size));
+        app.present(surface, FrameHandle::owned(frame))
+            .expect("presented");
+        run_until(app, next);
+        number += 1;
+    }
+}
+
+/// Hashes `value` into a deterministic 24-bit RGB color.
+fn random_color(value: usize) -> u32 {
+    let mixed = (value as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    ((mixed ^ mixed >> 29).wrapping_mul(0xbf58_476d_1ce4_e5b9) >> 40) as u32
+}
+
+#[test]
+fn over_a_slow_link_motion_scales_down_and_is_refined_when_it_stops() {
+    // Every pixel changes each frame; at full resolution each frame takes over 100 ms to send.
+    let run = over_a_slow_link(|app, surface, stop| {
+        animate(app, surface, stop, |place, _, number| {
+            random_color(place) ^ number.wrapping_mul(0x9e_3779)
+        });
+    });
+    assert!(run.moving >= 10.0, "{run:?}");
+    assert!(run.scaled >= run.moving / 2.0, "{run:?}");
+    assert!(run.lost == 0.0, "{run:?}");
+    assert!((run.last - 1.0).abs() < 1e-9, "{run:?}");
+}
+
+#[test]
+fn over_a_slow_link_what_scrolls_stays_sharp() {
+    // Scroll the same noise by 5 rows per frame so most pixels are already in the terminal.
+    let run = over_a_slow_link(|app, surface, stop| {
+        animate(app, surface, stop, |place, width, number| {
+            random_color(place + width * 5 * number as usize)
+        });
+    });
+    assert!(run.moving >= 10.0, "{run:?}");
+    assert!(run.scaled <= 3.0, "{run:?}");
+    assert!(run.lost == 0.0, "{run:?}");
+    assert!((run.last - 1.0).abs() < 1e-9, "{run:?}");
 }
