@@ -15,6 +15,10 @@ pub enum Compression {
     Thorough,
     /// Faster compression (2–3× faster, a few percent larger) for live streaming frames.
     Fast,
+    /// Like [`Fast`](Self::Fast), but reduces opaque images with more than 256 colors to a
+    /// 256-color palette. Uses roughly a third of the bytes, and the difference is hard to see
+    /// unless you look closely at photos.
+    Reduced,
 }
 
 /// Encodes `frame` as a PNG byte vector.
@@ -68,6 +72,7 @@ pub fn encode_rgba(
     let (fidelity, effort) = match compression {
         Compression::Thorough => (Fidelity::Exact, Effort::Thorough),
         Compression::Fast => (Fidelity::Exact, Effort::Balanced),
+        Compression::Reduced => (Fidelity::Near, Effort::Balanced),
     };
     let mut png = Vec::new();
     if size.is_empty() {

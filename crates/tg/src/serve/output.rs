@@ -2,8 +2,8 @@
 //!
 //! Keeps one frame in flight per view using client credit (`ack`/`credit`), dropping superseded
 //! intermediate frames ("latest frame wins"). Frames are published via POSIX shared memory or
-//! inline base64 PNGs (downscaled if needed to fit a byte limit), and settled views periodically
-//! write cached PNG posters to disk.
+//! inline base64 PNGs (reducing colors and then resolution if needed to fit a byte limit), and
+//! settled views periodically write cached PNG posters to disk.
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -20,6 +20,42 @@ const POSTER_AFTER_STILL: Duration = Duration::from_millis(400);
 const QUIET: Duration = Duration::from_millis(400);
 const POSTER_WHILE_MOVING: Duration = Duration::from_secs(5);
 const MOST_SHRINKS: usize = 4;
+
+/// Size and compression settings chosen to fit a PNG within a byte limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Fit {
+    size: PixelSize,
+    compression: Compression,
+}
+
+impl Fit {
+    /// Picks the starting `Fit` for the next frame based on how large this one (`len` bytes) was.
+    ///
+    /// Returns `None` to start at `whole` (full size and color), full size with reduced colors if
+    /// that should fit within `limit`, or `self` otherwise.
+    #[expect(clippy::cast_precision_loss, reason = "a guess needs no exact sizes")]
+    fn after(self, whole: Self, len: usize, limit: Option<usize>) -> Option<Self> {
+        /// PNG size scales sublinearly with pixel area (`area^0.625`) because smaller frames use
+        /// more bytes per pixel.
+        const DENSITY: f64 = 0.625;
+        /// Full color takes about three times the bytes of a reduced palette, with headroom.
+        const ALL_COLORS: f64 = 4.0;
+        const MARGIN: f64 = 1.1;
+        let shrunk = whole.size.area() as f64 / self.size.area().max(1) as f64;
+        let len = len as f64 * shrunk.powf(DENSITY);
+        let fits = |len: f64| limit.is_none_or(|limit| len <= limit as f64);
+        if self == whole || fits(len * ALL_COLORS) {
+            None
+        } else if fits(len * MARGIN) {
+            Some(Self {
+                size: whole.size,
+                ..self
+            })
+        } else {
+            Some(self)
+        }
+    }
+}
 
 /// Packed straight-alpha sRGB RGBA image.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,49 +129,60 @@ impl Picture {
             .png(Compression::Thorough, None)
     }
 
-    /// Encodes a PNG (optionally converted to Display P3), downscaling iteratively from `from`
-    /// until the output fits within `limit` bytes.
+    /// Encodes a PNG (optionally converted to Display P3), starting from `from`.
+    ///
+    /// If the output exceeds `limit` bytes, reduces the color palette first (barely noticeable)
+    /// and then downscales the image until it fits.
     pub(crate) fn png_within(
         &self,
         limit: Option<usize>,
-        compression: Compression,
         p3: Option<&DisplayP3>,
-        from: PixelSize,
-    ) -> Result<(Vec<u8>, PixelSize), String> {
-        let at = |size: PixelSize| {
-            if size == self.size {
-                self.png(compression, p3)
+        from: Fit,
+    ) -> Result<(Vec<u8>, Fit), String> {
+        let encode = |fit: Fit| {
+            if fit.size == self.size {
+                self.png(fit.compression, p3)
             } else {
-                self.scaled(size).png(compression, p3)
+                self.scaled(fit.size).png(fit.compression, p3)
             }
         };
-        let mut size = PixelSize::new(
-            from.width.min(self.size.width),
-            from.height.min(self.size.height),
+        let size = PixelSize::new(
+            from.size.width.min(self.size.width),
+            from.size.height.min(self.size.height),
         );
-        let mut png = at(size);
-        if let Some(limit) = limit {
-            for _ in 0..MOST_SHRINKS {
-                if png.len() <= limit {
-                    break;
-                }
-                size = shrunk_to_fit(size, png.len(), limit);
-                png = at(size);
-            }
-            if png.len() > limit {
-                return Err(format!(
-                    "{} image still exceeds the {limit}-byte PNG limit after downscaling",
-                    self.size
-                ));
-            }
+        let mut fit = Fit { size, ..from };
+        let mut png = encode(fit);
+        let Some(limit) = limit else {
+            return Ok((png, fit));
+        };
+        if png.len() > limit && fit.compression != Compression::Reduced {
+            fit.compression = Compression::Reduced;
+            png = encode(fit);
         }
-        Ok((png, size))
+        for _ in 0..MOST_SHRINKS {
+            if png.len() <= limit {
+                break;
+            }
+            fit.size = shrunk_to_fit(fit.size, png.len(), limit);
+            png = encode(fit);
+        }
+        if png.len() > limit {
+            return Err(format!(
+                "{} image still exceeds the {limit}-byte PNG limit after downscaling",
+                self.size
+            ));
+        }
+        Ok((png, fit))
     }
 
     fn png(&self, compression: Compression, p3: Option<&DisplayP3>) -> Vec<u8> {
-        let mut pixels = vec![0; self.published_len()];
-        self.write(&mut pixels, p3);
-        tgk::png::encode_packed(&pixels, self.size, !self.opaque, compression)
+        let converted = p3.map(|p3| {
+            let mut rgba = self.rgba.clone();
+            p3.convert_rgba(&mut rgba);
+            rgba
+        });
+        let rgba = converted.as_ref().unwrap_or(&self.rgba);
+        tgk::png::encode_rgba(rgba, self.size, self.opaque, compression)
     }
 }
 
@@ -177,9 +224,13 @@ impl PosterJob {
     /// Atomically writes the poster via a `.png.part` temp file so concurrent readers never see
     /// a half-written image.
     pub(crate) fn write(&self, p3: Option<&DisplayP3>) -> std::io::Result<()> {
+        let from = Fit {
+            size: self.picture.size,
+            compression: Compression::Thorough,
+        };
         let (png, _) = self
             .picture
-            .png_within(self.limit, Compression::Thorough, p3, self.picture.size)
+            .png_within(self.limit, p3, from)
             .map_err(std::io::Error::other)?;
         let temporary = self.path.with_extension("png.part");
         std::fs::write(&temporary, png)?;
@@ -199,8 +250,9 @@ pub(crate) struct Output {
     credit: bool,
     // Prevents repeating the same publish error on every event-loop turn.
     failed: u64,
-    // Remembered downscaled PNG size so subsequent frames don't repeatedly re-encode at full size.
-    fitted: Option<PixelSize>,
+    // Starting size and compression for the next PNG so we don't encode at full size and color
+    // only to exceed the byte limit again.
+    fitted: Option<Fit>,
     frozen: bool,
     changed_at: Option<Instant>,
     poster_stem: PathBuf,
@@ -331,21 +383,20 @@ impl Output {
                     })
                     .map_err(|error| format!("couldn't publish frame to shared memory: {error}"))
             }
-            Frames::Png { limit } => picture
-                .png_within(
-                    limit,
-                    Compression::Fast,
-                    p3,
-                    self.fitted.unwrap_or(picture.size),
-                )
-                .map(|(png, size)| {
-                    // Reset the cached downscale size if the PNG uses <= half the byte budget.
-                    let roomy = limit.is_none_or(|limit| png.len() <= limit / 2);
-                    self.fitted = (size != picture.size && !roomy).then_some(size);
-                    fields.push(("png", Json::from(base64(&png))));
-                    size
-                })
-                .map_err(|why| format!("couldn't encode frame as PNG: {why}")),
+            Frames::Png { limit } => {
+                let whole = Fit {
+                    size: picture.size,
+                    compression: Compression::Fast,
+                };
+                picture
+                    .png_within(limit, p3, self.fitted.unwrap_or(whole))
+                    .map(|(png, fit)| {
+                        self.fitted = fit.after(whole, png.len(), limit);
+                        fields.push(("png", Json::from(base64(&png))));
+                        fit.size
+                    })
+                    .map_err(|why| format!("couldn't encode frame as PNG: {why}"))
+            }
         };
         let size = match published {
             Ok(size) => size,
@@ -641,6 +692,32 @@ mod tests {
     }
 
     #[test]
+    fn a_png_file_larger_than_its_limit_gets_fewer_colors_first() {
+        let size = PixelSize::new(128, 64);
+        let mut output = Output::new(GridSize::new(8, 4), size, PathBuf::from("unused"));
+        let mut names = SharedNames::new();
+        let now = Instant::now();
+        // Roughly 25 KB at full color, and 9 KB with a 256-color palette.
+        for number in 1..=2 {
+            output.take_picture(noise(size), now);
+            let limit = Some(12 * 1024);
+            let frame = output
+                .publish(&mut names, None, Frames::Png { limit })
+                .unwrap()
+                .unwrap();
+            let (decoded, shown) = png_of(&frame);
+            assert_eq!((decoded.size(), shown), (size, (128, 64)), "full size");
+            let colors: std::collections::HashSet<_> = decoded.pixels().chunks(4).collect();
+            assert!((200..=256).contains(&colors.len()), "{}", colors.len());
+            // Reuse the reduced palette for the next frame.
+            let compression = Compression::Reduced;
+            assert_eq!(output.fitted, Some(Fit { size, compression }));
+            output.ack(number, true, true);
+        }
+        output.abandon();
+    }
+
+    #[test]
     fn a_png_file_larger_than_its_limit_is_made_of_the_picture_made_smaller() {
         let mut output = Output::new(
             GridSize::new(8, 4),
@@ -666,17 +743,23 @@ mod tests {
         );
         assert_eq!(
             output.fitted,
-            Some(PixelSize::new(
-                u32::try_from(width).unwrap(),
-                u32::try_from(height).unwrap()
-            ))
+            Some(Fit {
+                size: PixelSize::new(
+                    u32::try_from(width).unwrap(),
+                    u32::try_from(height).unwrap()
+                ),
+                compression: Compression::Reduced
+            })
         );
         output.ack(1, true, true);
         output.resize(GridSize::new(8, 4), PixelSize::new(64, 32));
         assert_eq!(output.fitted, None);
         output.resize(GridSize::new(8, 4), PixelSize::new(128, 64));
         output.take_picture(picture(PixelSize::new(128, 64), [9, 9, 9, 0xff]), now);
-        output.fitted = Some(PixelSize::new(32, 16));
+        output.fitted = Some(Fit {
+            size: PixelSize::new(32, 16),
+            compression: Compression::Reduced,
+        });
         let flat = output
             .publish(&mut names, None, Frames::Png { limit: Some(limit) })
             .unwrap()
@@ -698,13 +781,38 @@ mod tests {
     }
 
     #[test]
+    fn pixels_and_colors_return_once_they_are_likely_to_fit() {
+        let fit = |side, compression| Fit {
+            size: PixelSize::new(side, side),
+            compression,
+        };
+        let whole = fit(1000, Compression::Fast);
+        let few_colors = fit(1000, Compression::Reduced);
+        let small = fit(520, Compression::Reduced);
+        let after = |fit: Fit, len| fit.after(whole, len, Some(100_000));
+        // At a quarter of the pixels, a heavy frame barely fits, while a lighter frame uses about
+        // a third of the limit and should fit at full size with a reduced palette.
+        assert_eq!(after(small, 95_000), Some(small));
+        assert_eq!(after(small, 35_000), Some(few_colors));
+        // Full color would still exceed the limit here, but a simpler page fits with room to spare.
+        assert_eq!(after(few_colors, 79_000), Some(few_colors));
+        assert_eq!(after(few_colors, 20_000), None);
+        assert_eq!(after(small, 2_000), None);
+        assert_eq!(after(whole, 99_000), None);
+        assert_eq!(small.after(whole, 95_000, None), None, "no limit any more");
+    }
+
+    #[test]
     fn a_new_limit_has_the_newest_picture_go_to_a_poster_again() {
         let mut output = output();
         let start = Instant::now();
         output.take_picture(picture(PixelSize::new(4, 2), [1, 1, 1, 0xff]), start);
         let job = output.poster_job(start, true, None).unwrap();
         output.poster_done(job.generation);
-        output.fitted = Some(PixelSize::new(2, 1));
+        output.fitted = Some(Fit {
+            size: PixelSize::new(2, 1),
+            compression: Compression::Reduced,
+        });
         assert!(output.poster_due().is_none(), "already written");
         output.limit_changed();
         assert_eq!(output.fitted, None);
