@@ -824,6 +824,7 @@ impl App {
             acknowledged: !embedded,
             updates: capabilities.graphics.updates,
             atomic: capabilities.replaces_images_atomically(),
+            transient: capabilities.accepts_transient_hint(),
             framing: self.framing,
             color_correction: self.color_correction(),
             ..Config::default()

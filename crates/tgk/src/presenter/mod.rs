@@ -148,6 +148,8 @@ pub(crate) struct Config {
     /// True if the terminal keeps showing an existing image until a replacement with the same ID
     /// finishes transmitting.
     pub(crate) atomic: bool,
+    /// True if uploads can carry the transient hint (`N=1`).
+    pub(crate) transient: bool,
     /// True when nothing sits between this surface and terminal text, allowing small inline
     /// updates to be drawn as overlays when in-place edits are unavailable.
     pub(crate) overlays: bool,
@@ -197,6 +199,7 @@ impl Default for Config {
             acknowledged: true,
             updates: ImageUpdates::ALL,
             atomic: false,
+            transient: true,
             overlays: false,
             framing: Framing::Direct,
             color_correction: ColorCorrection::Off,
@@ -260,6 +263,7 @@ impl Config {
             z_index: self.z_index.saturating_sub(room),
             virtual_placement: self.anchoring.is_text(),
             framing: self.framing,
+            transient: self.transient,
             quiet: match self.transport {
                 _ if !self.acknowledged => Quiet::Silent,
                 Transport::Inline => Quiet::Normal,
@@ -295,6 +299,7 @@ struct Placing {
     z_index: i32,
     virtual_placement: bool,
     framing: Framing,
+    transient: bool,
     quiet: Quiet,
 }
 
@@ -1375,15 +1380,22 @@ fn place(cells: CellRect, placing: Placing, out: &mut Vec<u8>) -> Placement {
     }
 }
 
+/// Builds an upload of `pixels` to image `id`, adding the transient hint when supported.
+fn upload(id: ImageId, pixels: Pixels<'_>, placing: Placing) -> Transmit<'_> {
+    let upload = Transmit::new(id, pixels)
+        .quiet(placing.quiet)
+        .framing(placing.framing);
+    if placing.transient {
+        upload.transient()
+    } else {
+        upload
+    }
+}
+
 /// Transmits image `id` and [places](place) it over `cells`.
 fn transmit(id: ImageId, pixels: Pixels<'_>, cells: CellRect, placing: Placing, out: &mut Vec<u8>) {
     let placement = place(cells, placing, out);
-    Transmit::new(id, pixels)
-        .display(placement)
-        .transient()
-        .quiet(placing.quiet)
-        .framing(placing.framing)
-        .encode(out);
+    upload(id, pixels, placing).display(placement).encode(out);
 }
 
 /// Deletes image `id` and frees its data.

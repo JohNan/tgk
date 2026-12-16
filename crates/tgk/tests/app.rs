@@ -125,11 +125,42 @@ fn fullscreen_surfaces_present_frames_and_the_terminal_is_restored() {
     let first = output.find("\x1b_Ga=T").expect("an image");
     assert!(entered < first);
     assert!(output[first..].contains(",t=s,"), "shared memory");
+    assert!(output[first..].contains(",N=1,"), "transient hint");
     assert!(output[first..].contains("\x1b[c"), "fenced");
     assert!(
         output.contains("\x1b[?1049l"),
         "the alternate screen is left"
     );
+}
+
+#[test]
+fn kitty_without_feature_queries_gets_no_transient_hint() {
+    // kitty before 0.48 rejects commands with unknown keys like `N`.
+    let mut profile = Profile::kitty();
+    profile.version = Some("kitty(0.45.0)");
+    if let Some(graphics) = &mut profile.graphics {
+        graphics.feature_queries = false;
+    }
+    let session = Harness::new(profile)
+        .run(|| {
+            let mut app = App::open(Options::default()).expect("the app opens");
+            let surface = app
+                .add_surface(
+                    DisplayMode::Fullscreen { chrome_rows: 1 },
+                    SurfaceOptions::default(),
+                    None,
+                )
+                .expect("a surface");
+            let size = app.surface_size(surface).expect("its size");
+            app.present(surface, solid(size, 10)).expect("presented");
+            assert!(app.flush(Duration::from_secs(5)).expect("flushed"));
+            app.close().expect("closed");
+        })
+        .expect("the session starts");
+    let (outcome, output) = finish(session);
+    assert!(outcome.status.success(), "{output}");
+    let image = output.find("\x1b_Ga=T").expect("an image");
+    assert!(!output[image..].contains(",N=1,"), "{output:?}");
 }
 
 #[test]

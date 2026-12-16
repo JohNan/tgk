@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use tgk_core::json::Json;
 use tgk_core::{CellSize, ColorScheme, PixelSize, Rgba8};
+use tgk_protocol::kitty::Action;
 use tgk_protocol::reply::{
     CellPoints, DeviceAttributes, FeatureReply, ModeState, TerminalVersion, printable,
 };
@@ -499,6 +500,18 @@ impl Capabilities {
     /// an image.
     fn is_built_on_old_ghostty(&self) -> bool {
         self.names("ghostty") && !self.graphics.updates.edits
+    }
+
+    /// Returns `true` if uploads can carry the transient hint (`N=1`).
+    ///
+    /// kitty before 0.48 rejects commands with unknown keys, so kitty and unidentified terminals
+    /// get the hint only when a feature query confirms it (kitty 0.50 and later).
+    #[must_use]
+    pub fn accepts_transient_hint(&self) -> bool {
+        (self.graphics_terminal().is_some() && !self.names("kitty"))
+            || self.graphics.features.iter().any(|reply| {
+                reply.action == Action::TransmitAndDisplay && reply.supports(b'N', "1")
+            })
     }
 
     /// Returns the light/dark color scheme that rendered content should match.
@@ -1056,7 +1069,6 @@ mod tests {
 
     use super::*;
     use tgk_core::GridSize;
-    use tgk_protocol::kitty::Action;
 
     #[test]
     fn environments_read_exactly_their_variables() {
@@ -1477,6 +1489,37 @@ mod tests {
         });
         assert!(capabilities.draws_below_cell_backgrounds());
         assert!(!capabilities.replaces_images_atomically());
+    }
+
+    #[test]
+    fn kitty_gets_the_transient_hint_once_a_feature_query_confirms_it() {
+        let mut capabilities = ghostty();
+        assert!(capabilities.accepts_transient_hint());
+        capabilities.version = Some(TerminalVersion {
+            name: "kitty".into(),
+            version: Some("0.45.0".into()),
+        });
+        assert!(!capabilities.accepts_transient_hint());
+        capabilities.graphics.features = vec![FeatureReply {
+            action: Action::TransmitAndDisplay,
+            keys: vec![(b'N', "1".into())],
+        }];
+        assert!(capabilities.accepts_transient_hint());
+    }
+
+    #[test]
+    fn unidentified_terminals_get_no_transient_hint_unless_a_feature_query_confirms_it() {
+        let mut capabilities = ghostty();
+        capabilities.tmux = Some(Tmux {
+            passthrough: true,
+            outer: None,
+        });
+        assert!(!capabilities.accepts_transient_hint());
+        capabilities.graphics.features = vec![FeatureReply {
+            action: Action::TransmitAndDisplay,
+            keys: vec![(b'N', "1".into())],
+        }];
+        assert!(capabilities.accepts_transient_hint());
     }
 
     #[test]

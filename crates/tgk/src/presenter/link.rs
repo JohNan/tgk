@@ -29,9 +29,7 @@ use std::time::{Duration, Instant};
 use tgk_core::kernel::{shrink, shrunk};
 use tgk_core::{CellSize, PixelRect, PixelSize, Region, RegionScratch};
 use tgk_protocol::base64;
-use tgk_protocol::kitty::{
-    CHUNK_LEN, Compose, FrameEdit, ImageId, Medium, Pixels, Put, Quiet, Transmit,
-};
+use tgk_protocol::kitty::{CHUNK_LEN, Compose, FrameEdit, ImageId, Medium, Pixels, Put, Quiet};
 use tgk_protocol::sequence::Framing;
 use tgk_term::ImageUpdates;
 
@@ -41,7 +39,7 @@ use super::quality::{After, Change, Detail, Frame, MOST_DIVISOR, Pace, Quality, 
 use super::scale::{REFINE_AFTER, ScaleConfig};
 use super::{
     Anchoring, Config, Layout, Placing, Presenter, Shown, Strategy, Tally, Written, area_len,
-    delete, place, to_f64, transmit,
+    delete, place, to_f64, transmit, upload,
 };
 use crate::encode::{Effort, Encoder, Enlarged, Fidelity, Source, reserve_total, room_for_png};
 use crate::shadow::Shadow;
@@ -1104,11 +1102,7 @@ impl Presenter {
             let Overlay { index: id, rect } = link.overlays.laid()[index];
             let encoded = link.encode(&mut self.stager, &self.shadow, rect, detail, true);
             encoded.count(rect.area(), &mut tally);
-            Transmit::new(self.tile_ids[id], link.pixels(encoded))
-                .transient()
-                .quiet(placing.quiet)
-                .framing(placing.framing)
-                .encode(out);
+            upload(self.tile_ids[id], link.pixels(encoded), placing).encode(out);
             note_exact(link, index, detail, encoded.exact);
         }
         for &Overlay { index, rect } in link.overlays.laid() {
