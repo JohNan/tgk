@@ -1109,7 +1109,16 @@ impl App {
                 sequence::cursor_to(&mut batch, geometry.origin.col, at);
                 writer.write_row(row, &mut batch);
             }
-            self.chrome.invalidate();
+            if self.alternate {
+                // The placeholder rows just written cover this surface's cells, so those cells are
+                // now known. The chrome keeps what it knew about all other cells—right after a
+                // resize, it doesn't know what they show, so they still get rewritten.
+                self.chrome.invalidate_rect(geometry.rect());
+            } else {
+                // On the main screen, scrolling or reflow that moved this surface may have moved
+                // the chrome too, so redraw all of the chrome's own cells.
+                self.chrome.invalidate();
+            }
         }
         self.update_beneath();
         self.submit(batch)
@@ -2335,12 +2344,18 @@ impl App {
         if size.grid == self.grid && cell == self.cell {
             return Ok(());
         }
+        let regrid = self.alternate && size.grid != self.grid;
         self.grid = size.grid;
         self.cell = cell;
-        self.relayout(0)?;
         if let Some(closed) = self.chrome.resize(size.grid) {
             self.answer(closed);
         }
+        if regrid {
+            // The terminal may have shifted or rewrapped the alternate screen. Forget it before
+            // relayout so any placeholder rows rewritten during relayout count as known.
+            self.chrome.forget_screen();
+        }
+        self.relayout(0)?;
         let mut batch = self.batch();
         if !from_window {
             sequence::query_cell_pixels(&mut batch);
@@ -2478,7 +2493,12 @@ impl App {
                 surface.presenter.forget_images();
             }
         }
-        self.chrome.invalidate();
+        if self.alternate {
+            // The shell may have overwritten the alternate screen while suspended.
+            self.chrome.forget_screen();
+        } else {
+            self.chrome.invalidate();
+        }
         self.shape = PointerShape::Default;
         self.update_pointer_shape();
         for index in 0..self.surfaces.len() {

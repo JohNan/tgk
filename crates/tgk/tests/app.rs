@@ -587,6 +587,9 @@ fn surfaces_without_a_renderer_are_redrawn_at_their_new_size() {
             // No explicit request_redraw: resizing the surface should trigger one.
             assert!(run_until_redraw(&mut app, Instant::now() + TIMEOUT));
             let resized = app.surface_size(surface).expect("its size");
+            app.text().print(0, 19, "hints", TextStyle::new());
+            app.present(surface, solid(resized, 2)).expect("presented");
+            assert!(app.flush(Duration::from_secs(5)).expect("flushed"));
             app.close().expect("closed");
             print!("<redrawn at {resized}>");
         })
@@ -597,6 +600,16 @@ fn surfaces_without_a_renderer_are_redrawn_at_their_new_size() {
     assert!(outcome.status.success(), "{output}");
     // 60 columns of 16 pixels, 20 rows of 34.
     assert!(output.ends_with("<redrawn at 960×680>"), "{output:?}");
+    // Resizing can shift or rewrap rows on the alternate screen, so every row is rewritten, not
+    // just the one with text.
+    let resized = &output[output.find(READY).expect("ready")..];
+    for row in 1..=20 {
+        assert!(
+            resized.contains(&format!("\x1b[{row};1H")),
+            "row {row}: {output:?}"
+        );
+    }
+    assert!(resized.contains("hints"), "{output:?}");
 }
 
 #[test]
@@ -1868,6 +1881,8 @@ fn follow_the_lines_a_resize_moves(profile: Profile) {
     let asked = moved + output[moved..].find(query).expect("the cursor asked for");
     let second = asked + output[asked..].find("\x1b_Ga=T").expect("a second frame");
     assert_eq!(row_of(second), row_of(first) + 2, "{output:?}");
+    // On the main screen, the shell's text around the surface is left untouched.
+    assert!(!output[moved..].contains(&" ".repeat(16)), "{output:?}");
 }
 
 #[test]

@@ -120,6 +120,18 @@ const BLANK: Cell = Cell {
     style: TextStyle::new(),
 };
 
+/// Sentinel cell stored in the shown layer for a cell whose on-screen content is unknown, so the
+/// next update rewrites it.
+///
+/// It holds a control character. Layers never store control characters from text or fills because
+/// [`printable`] turns them into `?`; the only control character a layer stores is [`WIDE_TAIL`],
+/// which tgk sets itself for the second half of a wide character. Because `UNKNOWN` uses a
+/// different control character, it never matches a real cell.
+const UNKNOWN: Cell = Cell {
+    ch: '\u{1}',
+    style: TextStyle::new(),
+};
+
 /// A 2D grid of optional chrome cells.
 ///
 /// `None` leaves the cell transparent so underlying graphics surfaces or terminal content show
@@ -145,6 +157,11 @@ impl Layer {
     /// Clears all cells to transparent (`None`).
     pub(crate) fn clear(&mut self) {
         self.cells.fill(None);
+    }
+
+    /// Marks every cell as unknown so the next update rewrites the entire layer.
+    pub(crate) fn forget(&mut self) {
+        self.cells.fill(Some(UNKNOWN));
     }
 
     /// Resizes the layer, preserving existing cells that remain in bounds.
@@ -224,8 +241,10 @@ impl Layer {
         }
     }
 
-    /// Fills `cols` cells starting at `(col, row)` with `ch` in `style`.
+    /// Fills `cols` cells starting at `(col, row)` with `ch` in `style`. Control characters fill
+    /// as `?`.
     pub(crate) fn fill(&mut self, col: u16, row: u16, cols: u16, ch: char, style: TextStyle) {
+        let ch = printable(ch);
         for col in col..col.saturating_add(cols) {
             self.set(col, row, Cell { ch, style });
         }
@@ -237,16 +256,19 @@ impl Layer {
         self.cells.copy_from_slice(&other.cells);
     }
 
-    /// Clears `cols` cells starting at `(col, row)`, splitting wide characters at either edge.
-    pub(crate) fn erase(&mut self, col: u16, row: u16, cols: u16) {
-        let end = col.saturating_add(cols).min(self.size.cols);
-        if col >= end {
+    /// Clears the cells in `rect`, splitting wide characters at its left and right edges.
+    pub(crate) fn erase(&mut self, rect: CellRect) {
+        let end = rect.col.saturating_add(rect.cols).min(self.size.cols);
+        if rect.col >= end {
             return;
         }
-        self.split(col, row);
-        self.split(end - 1, row);
-        for col in col..end {
-            self.set_raw(col, row, None);
+        let rows = rect.row.saturating_add(rect.rows).min(self.size.rows);
+        for row in rect.row..rows {
+            self.split(rect.col, row);
+            self.split(end - 1, row);
+            for col in rect.col..end {
+                self.set_raw(col, row, None);
+            }
         }
     }
 
@@ -262,12 +284,11 @@ impl Layer {
         style: TextStyle,
     ) -> u16 {
         let mut used = 0;
-        for ch in text.chars() {
-            let (ch, width) = match width(ch) {
-                _ if ch.is_control() => ('?', 1),
+        for ch in text.chars().map(printable) {
+            let width = match width(ch) {
                 // Skip zero-width combining marks.
                 0 => continue,
-                width => (ch, width),
+                width => width,
             };
             let at = col.saturating_add(used);
             if used + width > cols || (width == 2 && self.index(at + 1, row).is_none()) {
@@ -387,7 +408,7 @@ impl TextLayer {
     }
 
     /// Fills `rect` with `ch` in `style`. Pass `' '` with a background color to paint an opaque
-    /// block over the surface beneath.
+    /// block over the surface beneath. Control characters render as `?`.
     pub fn fill(&mut self, rect: CellRect, ch: char, style: TextStyle) {
         let end = rect.row.saturating_add(rect.rows);
         for row in rect.row..end {
@@ -398,10 +419,7 @@ impl TextLayer {
 
     /// Clears the cells in `rect` so whatever is beneath them shows through again.
     pub fn erase(&mut self, rect: CellRect) {
-        let end = rect.row.saturating_add(rect.rows);
-        for row in rect.row..end {
-            self.cells.erase(rect.col, row, rect.cols);
-        }
+        self.cells.erase(rect);
         self.changed = true;
     }
 
@@ -446,6 +464,11 @@ pub(crate) fn truncate(text: &str, cols: usize) -> String {
         out.push('…');
     }
     out
+}
+
+/// Replaces control characters with `?` so layers never store them.
+fn printable(ch: char) -> char {
+    if ch.is_control() { '?' } else { ch }
 }
 
 /// Returns the terminal cell width of `ch` (0 for combining marks, 2 for East Asian wide
@@ -683,6 +706,42 @@ mod tests {
         assert_eq!(written(&mut shown, &next), "");
     }
 
+    #[test]
+    fn forgotten_cells_are_all_written_again() {
+        let size = GridSize::new(6, 2);
+        let mut shown = Layer::new(size);
+        let mut next = Layer::new(size);
+        next.text(1, 0, 5, "ab", TextStyle::default());
+        written(&mut shown, &next);
+        // The terminal may have moved earlier output, so blank cells are rewritten too.
+        shown.forget();
+        assert_eq!(
+            written(&mut shown, &next),
+            "⎋[1;1H⎋[0m ab   ⎋[2;1H      ⎋[0m"
+        );
+        assert_eq!(written(&mut shown, &next), "");
+    }
+
+    #[test]
+    fn forgotten_cells_over_placeholder_text_write_it_back() {
+        let size = GridSize::new(6, 1);
+        let beneath = surface(0, 0, 6, 1);
+        let mut shown = Layer::new(size);
+        let mut next = Layer::new(size);
+        let style = TextStyle::colors(Rgba8::WHITE, Rgba8::BLACK);
+        next.text(2, 0, 2, "ok", style);
+        shown.forget();
+        assert_eq!(
+            written_over(&mut shown, &next, &beneath),
+            format!(
+                "⎋[1;1H⎋[0m{}⎋[1;3H⎋[0;38;2;255;255;255;48;2;0;0;0mok⎋[1;5H⎋[0m{}⎋[0m",
+                text(&beneath, 0, 0..2),
+                text(&beneath, 0, 4..6)
+            )
+        );
+        assert_eq!(written_over(&mut shown, &next, &beneath), "");
+    }
+
     fn surface(col: u16, row: u16, cols: u16, rows: u16) -> [(CellRect, placeholder::Writer); 1] {
         let image = tgk_protocol::kitty::ImageId::new(42).unwrap();
         let writer = placeholder::Writer::new(image, cols, rows).unwrap();
@@ -909,6 +968,13 @@ mod tests {
         assert_eq!(text.cells().cell(0, 1).map(|cell| cell.ch), Some(' '));
         assert_eq!(TextLayer::width_of("日本 ok"), 7);
         assert_eq!(TextLayer::truncate("日本 ok", 4), "日…");
+        // Control characters fill as `?`, matching printed text.
+        text.fill(
+            CellRect::new(CellPos::new(0, 0), GridSize::new(2, 1)),
+            '\u{1b}',
+            style,
+        );
+        assert_eq!(text.cells().row_text(0), "??   hel");
         text.clear();
         assert!(text.take_changed());
         assert_eq!(text.cells().row_text(0), "");

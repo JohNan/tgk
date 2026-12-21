@@ -230,9 +230,29 @@ impl Chrome {
         self.menu.take().map(|menu| Answer::Menu(menu.owner, None))
     }
 
-    /// Marks the entire terminal screen dirty so all chrome cells are redrawn on the next write.
+    /// Assumes none of the chrome's cells are on screen, so the next write redraws only the
+    /// chrome's own cells and leaves every other cell untouched.
     pub(crate) fn invalidate(&mut self) {
         self.shown.clear();
+        self.stale = true;
+    }
+
+    /// Like [`Chrome::invalidate`], but only for the cells in `rect` (typically right after
+    /// placeholder rows were written over `rect`). Cells outside `rect` keep whatever the chrome
+    /// knew about them before.
+    pub(crate) fn invalidate_rect(&mut self, rect: CellRect) {
+        self.shown.erase(rect);
+        self.stale = true;
+    }
+
+    /// Forgets what is currently on screen so the next write rewrites every cell, clearing any
+    /// cells the chrome leaves empty.
+    ///
+    /// Used on the alternate screen after a resize or after the shell may have written over it.
+    /// During a resize, iTerm2 rewraps rows, and both iTerm2 and libghostty-based terminals drop
+    /// rows from the top when the bottom row holds text.
+    pub(crate) fn forget_screen(&mut self) {
+        self.shown.forget();
         self.stale = true;
     }
 
@@ -1151,6 +1171,17 @@ mod tests {
         assert!(!chrome.is_stale());
         chrome.text_mut().clear();
         assert!(screen(&mut chrome).starts_with("⎋[9;1H⎋[0m     "));
+    }
+
+    #[test]
+    fn placeholder_text_hides_the_chromes_cells_only_where_it_is_written() {
+        let mut chrome = chrome();
+        chrome.text_mut().print(0, 1, "title", TextStyle::new());
+        chrome.text_mut().print(0, 9, "key hints", TextStyle::new());
+        screen(&mut chrome);
+        // Placeholder text on the bottom two rows covers the key hints, not the title.
+        chrome.invalidate_rect(CellRect::new(CellPos::new(0, 8), GridSize::new(40, 2)));
+        assert_eq!(screen(&mut chrome), "⎋[10;1H⎋[0mkey hints⎋[0m");
     }
 
     #[test]
