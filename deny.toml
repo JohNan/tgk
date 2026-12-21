@@ -46,6 +46,7 @@ allow = [
     { crate = "signal-hook-registry", reason = "signal handler registry for signal-hook" },
     { crate = "miniz_oxide", reason = "pure-Rust zlib compression for inline pixel frames" },
     { crate = "adler2", reason = "Adler-32 checksums for miniz_oxide" },
+    { crate = "unicode-width", reason = "column widths in tgk's text layer and naga's error reports" },
     # wgpu and its transitive dependencies (for tgk-wgpu).
     { crate = "wgpu", reason = "GPU rendering for tgk-wgpu" },
     { crate = "wgpu-core", reason = "validation and resource tracking for wgpu" },
@@ -59,7 +60,6 @@ allow = [
     { crate = "naga-types", reason = "types shared by naga and wgpu" },
     { crate = "spirv", reason = "SPIR-V definitions for naga" },
     { crate = "codespan-reporting", reason = "shader error reports for naga" },
-    { crate = "unicode-width", reason = "column widths in naga's error reports" },
     { crate = "half", reason = "16-bit floats in naga" },
     { crate = "num-traits", reason = "numeric traits for half" },
     { crate = "autocfg", reason = "build-time compiler checks for num-traits" },

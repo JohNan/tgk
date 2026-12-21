@@ -941,6 +941,7 @@ dependencies = [
  "tgk-ladybird",
  "tgk-protocol",
  "tgk-term",
+ "unicode-width",
 ]
 
 [[package]]

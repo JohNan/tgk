@@ -51,25 +51,32 @@ pub(crate) struct Looks {
 }
 
 /// Single-line text buffer with cursor, optional selection, and horizontal scroll state.
+///
+/// Positions are grapheme cluster indices (see [`cells::clusters`]), so the cursor moves and
+/// deletes across accented letters and emoji sequences as single units.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LineEditor {
-    text: Vec<char>,
-    /// Character index of the cursor.
+    text: String,
+    /// Byte offsets where each cluster starts in `text`, ending with `text.len()`.
+    bounds: Vec<usize>,
+    /// Cluster index of the cursor.
     cursor: usize,
-    /// Character index where the selection starts (selection spans `anchor..cursor`).
+    /// Cluster index where the selection starts (selection spans `anchor..cursor`).
     anchor: Option<usize>,
     /// True when the entire line was selected at once via [`select_all`](Self::select_all); keeps
     /// the scroll offset pinned to the start of the line while that selection remains active.
     whole: bool,
-    /// Character index of the first visible character.
+    /// Index of the first visible cluster.
     scroll: usize,
 }
 
 impl LineEditor {
     /// Creates an editor pre-filled with `text` (control characters stripped) and all selected.
     pub(crate) fn new(text: &str) -> Self {
+        let text: String = text.chars().filter(|ch| !ch.is_control()).collect();
         let mut line = Self {
-            text: text.chars().filter(|ch| !ch.is_control()).collect(),
+            bounds: bounds(&text),
+            text,
             cursor: 0,
             anchor: None,
             whole: false,
@@ -80,10 +87,41 @@ impl LineEditor {
     }
 
     pub(crate) fn text(&self) -> String {
-        self.text.iter().collect()
+        self.text.clone()
     }
 
-    /// Returns the selected character range, if non-empty.
+    fn len(&self) -> usize {
+        self.bounds.len() - 1
+    }
+
+    fn slice(&self, range: Range<usize>) -> &str {
+        &self.text[self.bounds[range.start]..self.bounds[range.end]]
+    }
+
+    fn cluster(&self, at: usize) -> &str {
+        self.slice(at..at + 1)
+    }
+
+    fn width(&self, at: usize) -> usize {
+        usize::from(cells::width(self.cluster(at)))
+    }
+
+    fn is_word(&self, at: usize) -> bool {
+        at < self.len() && self.cluster(at).chars().next().is_some_and(is_word)
+    }
+
+    /// Replaces `range` with `text` and moves the cursor after the inserted text.
+    fn replace(&mut self, range: Range<usize>, text: &str) {
+        let start = self.bounds[range.start];
+        self.text.replace_range(start..self.bounds[range.end], text);
+        self.bounds = bounds(&self.text);
+        // Inserted text can merge with a neighboring cluster, such as a skin tone typed after an
+        // emoji.
+        let end = start + text.len();
+        self.cursor = self.bounds.partition_point(|&bound| bound < end);
+    }
+
+    /// Returns the selected cluster range, if non-empty.
     pub(crate) fn selection(&self) -> Option<Range<usize>> {
         let anchor = self.anchor?;
         (anchor != self.cursor).then(|| anchor.min(self.cursor)..anchor.max(self.cursor))
@@ -92,13 +130,13 @@ impl LineEditor {
     /// Returns the currently selected substring, if any.
     pub(crate) fn selected_text(&self) -> Option<String> {
         self.selection()
-            .map(|selection| self.text[selection].iter().collect())
+            .map(|selection| self.slice(selection).to_owned())
     }
 
     /// Selects the entire line and keeps the viewport pinned to the start.
     pub(crate) fn select_all(&mut self) {
-        self.cursor = self.text.len();
-        self.anchor = (!self.text.is_empty()).then_some(0);
+        self.cursor = self.len();
+        self.anchor = (self.len() > 0).then_some(0);
         self.whole = true;
     }
 
@@ -109,8 +147,7 @@ impl LineEditor {
             self.anchor = None;
             return false;
         };
-        self.cursor = selection.start;
-        self.text.drain(selection);
+        self.replace(selection, "");
         self.anchor = None;
         true
     }
@@ -119,7 +156,7 @@ impl LineEditor {
     /// other control characters are dropped.
     pub(crate) fn insert(&mut self, text: &str) {
         self.delete_selection();
-        let inserted: Vec<char> = text
+        let inserted: String = text
             .chars()
             .filter_map(|ch| match ch {
                 '\n' | '\r' | '\t' => Some(' '),
@@ -127,9 +164,7 @@ impl LineEditor {
                 ch => Some(ch),
             })
             .collect();
-        let count = inserted.len();
-        self.text.splice(self.cursor..self.cursor, inserted);
-        self.cursor += count;
+        self.replace(self.cursor..self.cursor, &inserted);
     }
 
     /// Applies a keyboard event to the editor.
@@ -161,22 +196,22 @@ impl LineEditor {
         let on = if selected.is_some() {
             end
         } else {
-            (end + 1).min(self.text.len())
+            (end + 1).min(self.len())
         };
         let target = match key.key {
             Key::Left if command => Some(0),
             Key::Left if word => Some(self.word_start(start)),
             Key::Left => Some(back),
-            Key::Right if command => Some(self.text.len()),
+            Key::Right if command => Some(self.len()),
             Key::Right if word => Some(self.word_end(end)),
             Key::Right => Some(on),
             Key::Home => Some(0),
-            Key::End => Some(self.text.len()),
+            Key::End => Some(self.len()),
             // Readline/macOS word motion (also what Ghostty sends for Option+Left/Right).
             _ if alt('b') => Some(self.word_start(start)),
             _ if alt('f') => Some(self.word_end(end)),
             _ if ctrl('a') => Some(0),
-            _ if ctrl('e') => Some(self.text.len()),
+            _ if ctrl('e') => Some(self.len()),
             _ if ctrl('b') => Some(back),
             _ if ctrl('f') => Some(on),
             _ => None,
@@ -208,18 +243,10 @@ impl LineEditor {
             Key::Backspace if command => self.delete_to(0),
             Key::Backspace if word => self.delete_to(self.word_start(self.cursor)),
             Key::Backspace => self.delete_to(self.cursor.saturating_sub(1)),
-            Key::Delete if word => {
-                let end = self.word_end(self.cursor);
-                self.text.drain(self.cursor..end);
-            }
-            Key::Delete => {
-                let end = (self.cursor + 1).min(self.text.len());
-                self.text.drain(self.cursor..end);
-            }
+            Key::Delete if word => self.replace(self.cursor..self.word_end(self.cursor), ""),
+            Key::Delete => self.replace(self.cursor..(self.cursor + 1).min(self.len()), ""),
             _ if ctrl('u') => self.delete_to(0),
-            _ if ctrl('k') => {
-                self.text.truncate(self.cursor);
-            }
+            _ if ctrl('k') => self.replace(self.cursor..self.len(), ""),
             _ if ctrl('w') => self.delete_to(self.word_start(self.cursor)),
             _ => match typed(key) {
                 Some(text) => self.insert(&text),
@@ -242,25 +269,24 @@ impl LineEditor {
     }
 
     fn delete_to(&mut self, start: usize) {
-        self.text.drain(start..self.cursor);
-        self.cursor = start;
+        self.replace(start..self.cursor, "");
     }
 
     fn word_start(&self, mut at: usize) -> usize {
-        while at > 0 && !is_word(self.text[at - 1]) {
+        while at > 0 && !self.is_word(at - 1) {
             at -= 1;
         }
-        while at > 0 && is_word(self.text[at - 1]) {
+        while at > 0 && self.is_word(at - 1) {
             at -= 1;
         }
         at
     }
 
     fn word_end(&self, mut at: usize) -> usize {
-        while at < self.text.len() && !is_word(self.text[at]) {
+        while at < self.len() && !self.is_word(at) {
             at += 1;
         }
-        while at < self.text.len() && is_word(self.text[at]) {
+        while at < self.len() && self.is_word(at) {
             at += 1;
         }
         at
@@ -281,15 +307,14 @@ impl LineEditor {
             }
             2 => {
                 // Clamp clicks past the end to the last character.
-                let pressed = self.char_at(cells).min(self.text.len().saturating_sub(1));
-                let word = |at: usize| self.text.get(at).copied().is_some_and(is_word);
-                let kind = word(pressed);
-                let mut start = pressed.min(self.text.len());
-                while start > 0 && word(start - 1) == kind {
+                let pressed = self.char_at(cells).min(self.len().saturating_sub(1));
+                let kind = self.is_word(pressed);
+                let mut start = pressed.min(self.len());
+                while start > 0 && self.is_word(start - 1) == kind {
                     start -= 1;
                 }
                 let mut end = start;
-                while end < self.text.len() && word(end) == kind {
+                while end < self.len() && self.is_word(end) == kind {
                     end += 1;
                 }
                 self.anchor = Some(start);
@@ -314,7 +339,7 @@ impl LineEditor {
         self.position(cells, 0.5)
     }
 
-    /// Returns the character index covering `cells` into the viewport, or `text.len()` past the end.
+    /// Returns the cluster index covering `cells` into the viewport, or `len()` past the end.
     fn char_at(&self, cells: f32) -> usize {
         self.position(cells, 1.0)
     }
@@ -322,41 +347,40 @@ impl LineEditor {
     /// Finds the first visible character whose `share` fraction lies past `cells`.
     fn position(&self, cells: f32, share: f32) -> usize {
         let mut edge = 0.0;
-        for (index, &ch) in self.text.iter().enumerate().skip(self.scroll) {
-            let width = f32::from(cells::width(ch));
+        for index in self.scroll..self.len() {
+            let width = f32::from(cells::width(self.cluster(index)));
             if cells < edge + width * share {
                 return index;
             }
             edge += width;
         }
-        self.text.len()
+        self.len()
     }
 
     /// Adjusts `scroll` minimally to keep the cursor inside `cols` cells (reserving one cell for a
     /// cursor at the end of the line) in `O(cols)` time. When the whole line was selected at once,
     /// stays pinned to offset 0.
     fn scroll(&mut self, cols: usize) {
-        if self.whole && self.selection() == Some(0..self.text.len()) {
+        if self.whole && self.selection() == Some(0..self.len()) {
             self.scroll = 0;
             return;
         }
-        let width = |at: usize| usize::from(cells::width(self.text[at]));
         // Earliest scroll offset that still keeps the cursor inside `cols`.
         let (mut start, mut before) = (self.cursor, 0);
-        while start > 0 && before + width(start - 1) < cols {
-            before += width(start - 1);
+        while start > 0 && before + self.width(start - 1) < cols {
+            before += self.width(start - 1);
             start -= 1;
         }
         self.scroll = self.scroll.clamp(start, self.cursor);
         let mut after = 0;
-        for at in self.scroll..self.text.len() {
-            after += width(at);
+        for at in self.scroll..self.len() {
+            after += self.width(at);
             if after >= cols {
                 return;
             }
         }
-        while self.scroll > 0 && after + width(self.scroll - 1) < cols {
-            after += width(self.scroll - 1);
+        while self.scroll > 0 && after + self.width(self.scroll - 1) < cols {
+            after += self.width(self.scroll - 1);
             self.scroll -= 1;
         }
     }
@@ -364,8 +388,8 @@ impl LineEditor {
     /// Returns the display-cell offset of character boundary `index` within a `cols`-wide viewport.
     fn edge(&self, index: usize, cols: usize) -> u16 {
         let mut cell = 0;
-        for &ch in self.text.get(self.scroll..index).unwrap_or_default() {
-            let next = cell + usize::from(cells::width(ch));
+        for at in self.scroll..index {
+            let next = cell + self.width(at);
             if next > cols {
                 break;
             }
@@ -394,16 +418,19 @@ impl LineEditor {
     /// Scrolls to keep the cursor within `cols` cells and returns the visible text and marks.
     pub(crate) fn view(&mut self, cols: u16) -> View {
         let marks = self.marks(cols);
-        let mut text = String::new();
+        let mut end = self.scroll;
         let mut used = 0;
-        for &ch in &self.text[self.scroll..] {
-            used += usize::from(cells::width(ch));
+        while end < self.len() {
+            used += self.width(end);
             if used > usize::from(cols.max(1)) {
                 break;
             }
-            text.push(ch);
+            end += 1;
         }
-        View { text, marks }
+        View {
+            text: self.slice(self.scroll..end).to_owned(),
+            marks,
+        }
     }
 
     /// Draws the editor into `cols` cells starting at `(col, row)`, highlighting either the
@@ -415,32 +442,24 @@ impl LineEditor {
         layer.fill(col, row, cols, ' ', looks.text);
         let View { text, marks } = self.view(cols);
         layer.text(col, row, cols, &text, looks.text);
-        if let Some(selection) = marks.selection {
-            let selected: String = text
-                .chars()
-                .scan(0, |at, ch| {
-                    let start = *at;
-                    *at += cells::width(ch);
-                    Some((start, ch))
-                })
-                .filter(|(start, _)| selection.contains(start))
-                .map(|(_, ch)| ch)
-                .collect();
-            let cells = selection.end - selection.start;
+        if let (Some(cells), Some(selection)) = (marks.selection, self.selection()) {
+            let selected = self.slice(selection.start.max(self.scroll)..selection.end);
             layer.text(
-                col + selection.start,
+                col + cells.start,
                 row,
-                cells,
-                &selected,
+                cells.end - cells.start,
+                selected,
                 looks.selection,
             );
             return;
         }
         let at = marks.cursor.min(cols - 1);
-        let under = self.text.get(self.cursor).copied().unwrap_or(' ');
-        let mut bytes = [0; 4];
-        let under = under.encode_utf8(&mut bytes);
-        layer.text(col + at, row, 1, under, looks.cursor);
+        // Highlight the next visible cluster under the cursor (both cells if wide).
+        let under = (self.cursor..self.len())
+            .map(|at| self.cluster(at))
+            .find(|cluster| cells::width(cluster) > 0)
+            .unwrap_or(" ");
+        layer.text(col + at, row, cols - at, under, looks.cursor);
     }
 }
 
@@ -469,6 +488,18 @@ fn typed(key: &KeyEvent) -> Option<String> {
 
 fn is_word(ch: char) -> bool {
     ch.is_alphanumeric() || ch == '_'
+}
+
+/// Returns the starting byte offset of each grapheme cluster in `text`, ending with `text.len()`.
+fn bounds(text: &str) -> Vec<usize> {
+    let mut bounds = Vec::with_capacity(text.len() + 1);
+    bounds.push(0);
+    let mut end = 0;
+    for cluster in cells::clusters(text) {
+        end += cluster.len();
+        bounds.push(end);
+    }
+    bounds
 }
 
 #[cfg(test)]
@@ -571,7 +602,7 @@ mod tests {
         line.key(&press(Key::Char('h'), Modifiers::NONE).with_text("h"));
         assert_eq!(line.text(), "hexample.com/a/b");
         line.key(&press(Key::Right, command));
-        assert_eq!(line.cursor, line.text.len());
+        assert_eq!(line.cursor, line.len());
         // Option+Left/Right (as Ghostty encodes them) and Option+Delete.
         line.key(&press(Key::Char('b'), Modifiers::ALT));
         assert_eq!(line.cursor, "hexample.com/a/".len());
@@ -690,7 +721,7 @@ mod tests {
         line.press(2.6, 1, false);
         assert_eq!(line.cursor, 3);
         line.press(99.0, 1, false);
-        assert_eq!(line.cursor, line.text.len());
+        assert_eq!(line.cursor, line.len());
         line.press(2.0, 1, false);
         line.drag(4.6);
         assert_eq!(line.selected_text().as_deref(), Some(" to"));
@@ -836,5 +867,40 @@ mod tests {
             layer.cell(0, 0).map(|cell| (cell.ch, cell.style)),
             Some(('a', cursor))
         );
+        // A wide character under the cursor highlights both of its cells.
+        let mut line = LineEditor::new("日x");
+        line.key(&press(Key::Home, Modifiers::NONE));
+        line.draw(&mut layer, 0, 0, 6, looks);
+        assert_eq!(layer.row_text(0), "日\0x");
+        assert_eq!(layer.cell(1, 0).map(|cell| cell.style), Some(cursor));
+        // On a zero-width character, the cursor highlights the next visible character.
+        let mut line = LineEditor::new("a\u{ad}b");
+        line.key(&press(Key::Home, Modifiers::NONE));
+        line.key(&press(Key::Right, Modifiers::NONE));
+        line.draw(&mut layer, 0, 0, 6, looks);
+        assert_eq!(
+            layer.cell(1, 0).map(|cell| (cell.ch, cell.style)),
+            Some(('b', cursor))
+        );
+    }
+
+    #[test]
+    fn an_emoji_sequence_is_edited_as_one_character() {
+        let mut line = LineEditor::new("a👍🏽b");
+        line.key(&press(Key::End, Modifiers::NONE));
+        line.key(&press(Key::Left, Modifiers::NONE));
+        line.key(&press(Key::Left, Modifiers::NONE));
+        assert_eq!(line.cursor, 1);
+        line.key(&press(Key::Delete, Modifiers::NONE));
+        assert_eq!(line.text(), "ab");
+        // Typing a skin tone right after an emoji merges into the same cluster.
+        line.insert("👍");
+        line.insert("🏽");
+        assert_eq!((line.text().as_str(), line.cursor), ("a👍🏽b", 2));
+        assert_eq!(line.view(10).marks.cursor, 3);
+        line.key(&press(Key::Left, Modifiers::SHIFT));
+        assert_eq!(line.selected_text().as_deref(), Some("👍🏽"));
+        line.key(&press(Key::Backspace, Modifiers::NONE));
+        assert_eq!(line.text(), "ab");
     }
 }

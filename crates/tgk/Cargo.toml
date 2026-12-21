@@ -21,6 +21,7 @@ tgk-core.workspace = true
 tgk-ladybird = { workspace = true, optional = true }
 tgk-protocol.workspace = true
 tgk-term.workspace = true
+unicode-width.workspace = true
 
 [dev-dependencies]
 # Enable `png-decode` so integration tests can decode the PNG data `tgk` sends.

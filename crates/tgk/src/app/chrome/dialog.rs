@@ -277,12 +277,12 @@ pub(crate) fn wrap(text: &str, cols: usize, limit: usize) -> Vec<String> {
                 continue;
             }
             // Hard-break words that exceed the available line width.
-            for ch in word.chars() {
-                let width = usize::from(cells::width(ch));
+            for cluster in cells::clusters(word) {
+                let width = usize::from(cells::width(cluster));
                 if used + width > cols && !line.is_empty() && !end_line(&mut line, &mut used) {
                     break 'paragraphs;
                 }
-                line.push(ch);
+                line.push_str(cluster);
                 used += width;
             }
         }
@@ -436,6 +436,8 @@ mod tests {
         assert_eq!(wrap(&"x".repeat(1 << 20), 4, 2), ["xxxx", "xxxx"]);
         // A wide character on a 1-cell line still gets its own line.
         assert_eq!(wrap("日本", 1, all), ["日", "本"]);
+        // Long words break between emoji, never inside one.
+        assert_eq!(wrap("👍🏽👍🏽", 3, all), ["👍🏽", "👍🏽"]);
         assert_eq!(clamp_start(0, 80, 42, 80), 19);
         assert_eq!(clamp_start(70, 4, 20, 80), 60);
     }

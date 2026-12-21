@@ -27,6 +27,7 @@ rustix = { version = "1.1.6", default-features = false, features = [
 ] }
 signal-hook = { version = "0.4.6", default-features = false, features = ["iterator"] }
 supports-color = "3.0.2"
+unicode-width = { version = "0.2.3", default-features = false }
 tgk = { path = "crates/tgk" }
 tgk-core = { path = "crates/tgk-core" }
 tgk-ladybird = { path = "crates/tgk-ladybird" }

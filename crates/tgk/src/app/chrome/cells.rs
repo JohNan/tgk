@@ -1,8 +1,11 @@
 //! Text-cell overlay layer for UI chrome and incremental diffing to ANSI escape sequences.
 
+use std::sync::Arc;
+
 use tgk_core::{CellPos, CellRect, GridSize, Rgba8};
 use tgk_protocol::placeholder;
 use tgk_protocol::sequence::{self, TextAttributes};
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// Colors and text attributes for terminal cells in a [`TextLayer`](crate::TextLayer).
 ///
@@ -104,21 +107,43 @@ impl TextStyle {
 }
 
 /// A single styled character cell.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Cell {
     /// Character to display, or [`WIDE_TAIL`] for the trailing cell of a double-width character.
     pub(crate) ch: char,
+    /// Remaining characters of the grapheme cluster started by `ch`, such as accents, skin tones,
+    /// or joined emoji (see [`clusters`]).
+    pub(crate) rest: Option<Arc<str>>,
     pub(crate) style: TextStyle,
+}
+
+impl Cell {
+    const fn of(ch: char, style: TextStyle) -> Self {
+        Self {
+            ch,
+            rest: None,
+            style,
+        }
+    }
+
+    /// Creates a cell for `cluster`, replacing a control character with `?`.
+    fn new(cluster: &str, style: TextStyle) -> Self {
+        let mut chars = cluster.chars();
+        let ch = chars.next().map_or(' ', printable);
+        let rest = chars.as_str();
+        Self {
+            ch,
+            rest: (!rest.is_empty()).then(|| Arc::from(rest)),
+            style,
+        }
+    }
 }
 
 /// Sentinel stored in the second cell of a double-width character.
 const WIDE_TAIL: char = '\0';
 
 /// Default unstyled space cell used to erase previously drawn chrome.
-const BLANK: Cell = Cell {
-    ch: ' ',
-    style: TextStyle::new(),
-};
+const BLANK: Cell = Cell::of(' ', TextStyle::new());
 
 /// Sentinel cell stored in the shown layer for a cell whose on-screen content is unknown, so the
 /// next update rewrites it.
@@ -127,10 +152,7 @@ const BLANK: Cell = Cell {
 /// [`printable`] turns them into `?`; the only control character a layer stores is [`WIDE_TAIL`],
 /// which tgk sets itself for the second half of a wide character. Because `UNKNOWN` uses a
 /// different control character, it never matches a real cell.
-const UNKNOWN: Cell = Cell {
-    ch: '\u{1}',
-    style: TextStyle::new(),
-};
+const UNKNOWN: Cell = Cell::of('\u{1}', TextStyle::new());
 
 /// A 2D grid of optional chrome cells.
 ///
@@ -174,7 +196,7 @@ impl Layer {
         for row in 0..usize::from(size.rows.min(self.size.rows)) {
             let from = row * usize::from(self.size.cols);
             let to = row * usize::from(size.cols);
-            cells[to..to + cols].copy_from_slice(&self.cells[from..from + cols]);
+            cells[to..to + cols].clone_from_slice(&self.cells[from..from + cols]);
         }
         self.size = size;
         self.cells = cells;
@@ -185,23 +207,36 @@ impl Layer {
             .then(|| usize::from(row) * usize::from(self.size.cols) + usize::from(col))
     }
 
-    pub(crate) fn cell(&self, col: u16, row: u16) -> Option<Cell> {
-        self.index(col, row).and_then(|index| self.cells[index])
+    pub(crate) fn cell(&self, col: u16, row: u16) -> Option<&Cell> {
+        self.index(col, row)
+            .and_then(|index| self.cells[index].as_ref())
     }
 
     /// Returns `row` as a trimmed string (transparent cells become spaces).
     #[cfg(test)]
     pub(crate) fn row_text(&self, row: u16) -> String {
-        (0..self.size.cols)
-            .map(|col| self.cell(col, row).map_or(' ', |cell| cell.ch))
-            .collect::<String>()
-            .trim_end()
-            .to_owned()
+        let mut text = String::new();
+        for col in 0..self.size.cols {
+            match self.cell(col, row) {
+                Some(cell) => {
+                    text.push(cell.ch);
+                    text.push_str(cell.rest.as_deref().unwrap_or_default());
+                }
+                None => text.push(' '),
+            }
+        }
+        text.trim_end().to_owned()
     }
 
     /// Returns `true` if the chrome draws a visible cell at `at`.
     pub(crate) fn shows(&self, at: CellPos) -> bool {
-        self.cell(at.col, at.row).is_some_and(|cell| cell != BLANK)
+        self.cell(at.col, at.row).is_some_and(|cell| *cell != BLANK)
+    }
+
+    /// Returns `true` if `(col, row)` holds the first half of a double-width character.
+    fn is_wide(&self, col: u16, row: u16) -> bool {
+        self.cell(col + 1, row)
+            .is_some_and(|cell| cell.ch == WIDE_TAIL)
     }
 
     /// Breaks up a double-width character if `(col, row)` is one of its halves, replacing the
@@ -212,18 +247,15 @@ impl Layer {
         };
         let other = if old.ch == WIDE_TAIL {
             col.checked_sub(1)
-        } else if width(old.ch) == 2 {
+        } else if self.is_wide(col, row) {
             Some(col + 1)
         } else {
             None
         };
         if let Some(index) = other.and_then(|other| self.index(other, row))
-            && let Some(cell) = self.cells[index]
+            && let Some(cell) = &mut self.cells[index]
         {
-            self.cells[index] = Some(Cell {
-                ch: ' ',
-                style: cell.style,
-            });
+            *cell = Cell::of(' ', cell.style);
         }
     }
 
@@ -241,19 +273,19 @@ impl Layer {
         }
     }
 
-    /// Fills `cols` cells starting at `(col, row)` with `ch` in `style`. Control characters fill
-    /// as `?`.
+    /// Fills `cols` cells starting at `(col, row)` with `ch` in `style`, two cells at a time if `ch`
+    /// is wide. Control characters fill as `?`.
     pub(crate) fn fill(&mut self, col: u16, row: u16, cols: u16, ch: char, style: TextStyle) {
-        let ch = printable(ch);
-        for col in col..col.saturating_add(cols) {
-            self.set(col, row, Cell { ch, style });
-        }
+        let mut bytes = [0; 4];
+        let cluster: &str = ch.encode_utf8(&mut bytes);
+        let clusters = std::iter::repeat_n(cluster, usize::from(cols));
+        self.place(col, row, cols, clusters, style);
     }
 
     /// Copies all cells from `other`, which must have the same grid size.
     pub(crate) fn copy_from(&mut self, other: &Self) {
         debug_assert_eq!(self.size, other.size);
-        self.cells.copy_from_slice(&other.cells);
+        self.cells.clone_from_slice(&other.cells);
     }
 
     /// Clears the cells in `rect`, splitting wide characters at its left and right edges.
@@ -273,8 +305,9 @@ impl Layer {
     }
 
     /// Writes `text` starting at `(col, row)` within `cols` cells and returns the number of cells
-    /// written. Control characters render as `?`, and a wide character that would cross the right
-    /// boundary renders as a space.
+    /// written. Each grapheme cluster takes one cell, or two if wide (see [`clusters`]). Control
+    /// characters render as `?`, and a wide character that would cross the right boundary renders
+    /// as a space.
     pub(crate) fn text(
         &mut self,
         col: u16,
@@ -283,34 +316,39 @@ impl Layer {
         text: &str,
         style: TextStyle,
     ) -> u16 {
+        self.place(col, row, cols, clusters(text), style)
+    }
+
+    /// Writes `clusters` like [`Layer::text`].
+    fn place<'a>(
+        &mut self,
+        col: u16,
+        row: u16,
+        cols: u16,
+        clusters: impl Iterator<Item = &'a str>,
+        style: TextStyle,
+    ) -> u16 {
         let mut used = 0;
-        for ch in text.chars().map(printable) {
-            let width = match width(ch) {
-                // Skip zero-width combining marks.
+        for cluster in clusters {
+            let width = match width(cluster) {
+                // Skip zero-width clusters, such as a standalone accent or ignored formatting mark.
                 0 => continue,
                 width => width,
             };
             let at = col.saturating_add(used);
             if used + width > cols || (width == 2 && self.index(at + 1, row).is_none()) {
                 if width == 2 && used < cols {
-                    self.set(at, row, Cell { ch: ' ', style });
+                    self.set(at, row, Cell::of(' ', style));
                     used += 1;
                 }
                 break;
             }
             if width == 2 {
                 self.split(at + 1, row);
-                self.set(at, row, Cell { ch, style });
-                self.set_raw(
-                    at + 1,
-                    row,
-                    Some(Cell {
-                        ch: WIDE_TAIL,
-                        style,
-                    }),
-                );
+                self.set(at, row, Cell::new(cluster, style));
+                self.set_raw(at + 1, row, Some(Cell::of(WIDE_TAIL, style)));
             } else {
-                self.set(at, row, Cell { ch, style });
+                self.set(at, row, Cell::new(cluster, style));
             }
             used += width;
         }
@@ -387,8 +425,9 @@ impl TextLayer {
     /// Writes `text` in `style` starting at `(col, row)`, clipping at the end of the row, and
     /// returns the number of columns written.
     ///
-    /// Wide characters (such as CJK and emoji) occupy two columns; control characters render as
-    /// `?`.
+    /// Wide characters (such as CJK and emoji) occupy two columns. Combining accents, skin tones,
+    /// and joined emoji stay with the character they modify rather than taking extra columns.
+    /// Control characters render as `?`.
     pub fn print(&mut self, col: u16, row: u16, text: &str, style: TextStyle) -> u16 {
         let cols = self.size().cols.saturating_sub(col);
         self.print_within(col, row, cols, text, style)
@@ -442,7 +481,9 @@ fn area(size: GridSize) -> usize {
 
 /// Returns the display width of `text` in terminal cells.
 pub(crate) fn text_width(text: &str) -> usize {
-    text.chars().map(|ch| usize::from(width(ch))).sum()
+    clusters(text)
+        .map(|cluster| usize::from(width(cluster)))
+        .sum()
 }
 
 /// Truncates `text` to at most `cols` display cells, appending `…` if shortened.
@@ -452,12 +493,12 @@ pub(crate) fn truncate(text: &str, cols: usize) -> String {
     }
     let mut out = String::new();
     let mut used = 0;
-    for ch in text.chars() {
-        let width = usize::from(width(ch));
+    for cluster in clusters(text) {
+        let width = usize::from(width(cluster));
         if used + width + 1 > cols {
             break;
         }
-        out.push(ch);
+        out.push_str(cluster);
         used += width;
     }
     if cols > 0 {
@@ -471,34 +512,94 @@ fn printable(ch: char) -> char {
     if ch.is_control() { '?' } else { ch }
 }
 
-/// Returns the terminal cell width of `ch` (0 for combining marks, 2 for East Asian wide
-/// characters and emoji, 1 otherwise).
-pub(crate) fn width(ch: char) -> u16 {
-    let code = u32::from(ch);
-    let combining = matches!(code,
-        0x0300..=0x036f | 0x0483..=0x0489 | 0x0591..=0x05bd | 0x0610..=0x061a
-        | 0x064b..=0x065f | 0x0e31 | 0x0e34..=0x0e3a | 0x0e47..=0x0e4e
-        | 0x1ab0..=0x1aff | 0x1dc0..=0x1dff | 0x200b..=0x200f | 0x20d0..=0x20ff
-        | 0xfe00..=0xfe0f | 0xfe20..=0xfe2f);
-    let wide = matches!(code,
-        0x1100..=0x115f | 0x231a..=0x231b | 0x2329..=0x232a | 0x23e9..=0x23ec | 0x23f0
-        | 0x23f3 | 0x25fd..=0x25fe | 0x2614..=0x2615 | 0x2648..=0x2653 | 0x267f | 0x2693
-        | 0x26a1 | 0x26aa..=0x26ab | 0x26bd..=0x26be | 0x26c4..=0x26c5 | 0x26ce | 0x26d4
-        | 0x26ea | 0x26f2..=0x26f3 | 0x26f5 | 0x26fa | 0x26fd | 0x2705 | 0x270a..=0x270b
-        | 0x2728 | 0x274c | 0x274e | 0x2753..=0x2755 | 0x2757 | 0x2795..=0x2797 | 0x27b0
-        | 0x27bf | 0x2b1b..=0x2b1c | 0x2b50 | 0x2b55 | 0x2e80..=0x303e | 0x3041..=0x33ff
-        | 0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xa000..=0xa4cf | 0xa960..=0xa97f
-        | 0xac00..=0xd7a3 | 0xf900..=0xfaff | 0xfe10..=0xfe19 | 0xfe30..=0xfe6f
-        | 0xff00..=0xff60 | 0xffe0..=0xffe6 | 0x1f004 | 0x1f0cf | 0x1f18e
-        | 0x1f191..=0x1f19a | 0x1f200..=0x1f251 | 0x1f300..=0x1f64f | 0x1f680..=0x1f6ff
-        | 0x1f7e0..=0x1f7eb | 0x1f90c..=0x1f9ff | 0x1fa70..=0x1faff | 0x20000..=0x3fffd);
-    if combining {
-        0
-    } else if wide {
+/// Zero-width joiner, which combines adjacent emoji into a single glyph (as in 👩‍💻).
+const ZWJ: char = '\u{200d}';
+
+/// Splits `text` into the grapheme clusters terminals draw in one cell or two: a character with
+/// its accents or variation selectors, an emoji with its skin tone and any emoji joined to it by
+/// zero-width joiners, or a pair of regional indicators (a flag).
+///
+/// Control characters and [`ignored`] characters stand alone. The grouping approximates Unicode
+/// extended grapheme clusters to match how Ghostty and kitty group emoji.
+pub(crate) fn clusters(text: &str) -> impl Iterator<Item = &str> {
+    let mut rest = text;
+    std::iter::from_fn(move || {
+        let mut chars = rest.chars();
+        let base = chars.next()?;
+        let mut end = base.len_utf8();
+        let mut last = base;
+        if !base.is_control() && !ignored(base) {
+            for ch in chars {
+                let joins = if ch.is_ascii() {
+                    // ASCII characters never extend the preceding cluster (fast path).
+                    false
+                } else if is_skin_tone(ch) || (last == ZWJ && pictographic(ch)) {
+                    pictographic(base)
+                } else if is_regional(ch) {
+                    is_regional(base) && end == base.len_utf8()
+                } else {
+                    !ignored(ch) && ch.width() == Some(0)
+                };
+                if !joins {
+                    break;
+                }
+                end += ch.len_utf8();
+                last = ch;
+            }
+        }
+        let (cluster, tail) = rest.split_at(end);
+        rest = tail;
+        Some(cluster)
+    })
+}
+
+/// Returns the terminal cell width of grapheme `cluster` (see [`clusters`]): 2 for wide
+/// characters and emoji, 0 for invisible or [`ignored`] characters, and 1 otherwise.
+///
+/// Widths come from `unicode-width` with adjustments backed by measurements in Ghostty 1.4,
+/// kitty 0.51, and iTerm2 3.7.10 (Ghostty and kitty agree on almost all cases).
+pub(crate) fn width(cluster: &str) -> u16 {
+    if cluster.len() == 1 || cluster.starts_with(char::is_control) {
+        // Single-byte ASCII, or a control character (which renders as `?`).
+        1
+    } else if cluster.starts_with(is_regional) {
+        // A lone regional indicator takes two cells in those terminals, though `unicode-width`
+        // reports one.
         2
     } else {
-        1
+        match UnicodeWidthStr::width(cluster) {
+            0 => 0,
+            1 => 1,
+            _ => 2,
+        }
     }
+}
+
+/// Returns `true` for invisible formatting characters (zero-width space, soft hyphen, bidi marks)
+/// that the text layer leaves out because some terminals give them a cell.
+fn ignored(ch: char) -> bool {
+    matches!(ch, '\u{ad}' | '\u{200b}'..='\u{200c}' | '\u{200e}'..='\u{200f}'
+        | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+}
+
+/// Returns `true` for an emoji or other pictograph that can take skin tones or join with other
+/// emoji (an approximation of Unicode's `Extended_Pictographic` property).
+fn pictographic(ch: char) -> bool {
+    matches!(ch, '\u{a9}' | '\u{ae}' | '\u{203c}' | '\u{2049}' | '\u{2122}' | '\u{2139}'
+        | '\u{2194}'..='\u{2199}' | '\u{21a9}'..='\u{21aa}' | '\u{231a}'..='\u{23ff}' | '\u{24c2}'
+        | '\u{25aa}'..='\u{25fe}' | '\u{2600}'..='\u{27bf}' | '\u{2934}'..='\u{2935}'
+        | '\u{2b05}'..='\u{2b55}' | '\u{3030}' | '\u{303d}' | '\u{3297}' | '\u{3299}'
+        | '\u{1f000}'..='\u{1f1e5}' | '\u{1f200}'..='\u{1f3fa}' | '\u{1f400}'..='\u{1fffd}')
+}
+
+/// Returns `true` for an emoji skin tone modifier.
+fn is_skin_tone(ch: char) -> bool {
+    matches!(ch, '\u{1f3fb}'..='\u{1f3ff}')
+}
+
+/// Returns `true` for a regional indicator symbol (paired indicators form a flag).
+fn is_regional(ch: char) -> bool {
+    matches!(ch, '\u{1f1e6}'..='\u{1f1ff}')
 }
 
 /// Kitty Unicode placeholder regions underlying the chrome layer.
@@ -545,10 +646,12 @@ pub(crate) fn update(
                 col
             };
             let mut forced = at < col;
+            // True when the terminal's cursor position may have drifted from `at`.
+            let mut lost = false;
             sequence::cursor_to(out, at, row);
             while at < cols {
                 let cell = if forced {
-                    next.cell(at, row)
+                    next.cell(at, row).cloned()
                 } else {
                     target(shown, next, at, row)
                 };
@@ -560,17 +663,32 @@ pub(crate) fn update(
                 if cell == BLANK && placeholders_at(beneath, at, row).is_some() {
                     break;
                 }
+                if lost {
+                    sequence::cursor_to(out, at, row);
+                }
                 if pen != Some(cell.style) {
                     write_style(cell.style, out);
                     pen = Some(cell.style);
                 }
+                let wide = next.is_wide(at, row);
                 let ch = if cell.ch == WIDE_TAIL { ' ' } else { cell.ch };
+                let rest = cell.rest.as_deref().unwrap_or_default();
+                // Terminals disagree on the width of some sequences (for example, iTerm2 draws an
+                // emoji with a variation selector in one cell) and lone regional indicators. Clear
+                // both cells before a wide one and move the cursor to the next cell after it.
+                let unsure = !rest.is_empty() || is_regional(ch);
+                if wide && unsure {
+                    out.extend_from_slice(b"  ");
+                    sequence::cursor_to(out, at, row);
+                }
                 let mut bytes = [0; 4];
                 out.extend_from_slice(ch.encode_utf8(&mut bytes).as_bytes());
+                out.extend_from_slice(rest.as_bytes());
+                lost = unsure;
                 shown.set_raw(at, row, Some(cell));
                 at += 1;
-                if width(ch) == 2 && at < cols {
-                    shown.set_raw(at, row, next.cell(at, row));
+                if wide {
+                    shown.set_raw(at, row, next.cell(at, row).cloned());
                     at += 1;
                 }
             }
@@ -653,19 +771,18 @@ fn restore(
 
 /// Returns `true` if `(col, row)` is transparent in both `shown` and `next`.
 fn shows_beneath(shown: &Layer, next: &Layer, col: u16, row: u16) -> bool {
-    next.cell(col, row).is_none() && shown.cell(col, row).is_none_or(|cell| cell == BLANK)
+    next.cell(col, row).is_none() && shown.cell(col, row).is_none_or(|cell| *cell == BLANK)
 }
 
 /// Returns the cell that must be written at `(col, row)` to transition `shown` to `next`, or
 /// `None` if the terminal already displays the right cell.
 fn target(shown: &Layer, next: &Layer, col: u16, row: u16) -> Option<Cell> {
     let index = next.index(col, row)?;
-    let want = match (next.cells[index], shown.cells[index]) {
-        (Some(cell), _) => cell,
-        (None, Some(cell)) if cell != BLANK => BLANK,
-        (None, _) => return None,
-    };
-    (shown.cells[index] != Some(want)).then_some(want)
+    match (&next.cells[index], &shown.cells[index]) {
+        (Some(cell), shown) if shown.as_ref() != Some(cell) => Some(cell.clone()),
+        (None, Some(cell)) if *cell != BLANK => Some(BLANK),
+        _ => None,
+    }
 }
 
 /// Emits SGR escape sequences for `style`.
@@ -884,14 +1001,7 @@ mod tests {
         // Changing only the tail cell still rewrites the full wide character.
         let mut changed = next.clone();
         let other = TextStyle::colors(Rgba8::BLACK, Rgba8::WHITE);
-        changed.set_raw(
-            2,
-            0,
-            Some(Cell {
-                ch: WIDE_TAIL,
-                style: other,
-            }),
-        );
+        changed.set_raw(2, 0, Some(Cell::of(WIDE_TAIL, other)));
         assert_eq!(written(&mut shown, &changed), "⎋[1;2H⎋[0m日⎋[0m");
         assert_eq!(shown, changed);
         // Overwriting one half of a wide character replaces the other half with a space.
@@ -902,6 +1012,14 @@ mod tests {
         let mut layer = Layer::new(size);
         assert_eq!(layer.text(0, 0, 3, "ab日", TextStyle::default()), 3);
         assert_eq!(layer.cell(2, 0).map(|cell| cell.ch), Some(' '));
+        // A fill places a wide character two cells at a time.
+        let mut layer = Layer::new(size);
+        layer.fill(0, 0, 5, '日', TextStyle::default());
+        assert_eq!(layer.row_text(0), "日\0日\0");
+        assert_eq!(
+            written(&mut Layer::new(size), &layer),
+            "⎋[1;1H⎋[0m日日 ⎋[0m"
+        );
         // Wide characters also cannot straddle the right edge of the grid.
         let mut layer = Layer::new(size);
         assert_eq!(layer.text(0, 0, 5, "a日本", TextStyle::default()), 5);
@@ -933,11 +1051,70 @@ mod tests {
         assert_eq!(truncate("hello world", 8), "hello w…");
         assert_eq!(truncate("hello", 8), "hello");
         assert_eq!(truncate("日本語の文", 5), "日本…");
-        assert_eq!(width('😀'), 2);
-        assert_eq!(width('—'), 1);
+        assert_eq!(width("😀"), 2);
+        assert_eq!(width("—"), 1);
         let mut layer = Layer::new(GridSize::new(4, 1));
         assert_eq!(layer.text(0, 0, 4, "a\tb\u{301}", TextStyle::default()), 3);
         assert_eq!(layer.cell(1, 0).map(|cell| cell.ch), Some('?'));
+        // Accents, skin tones, and flag pairs group into grapheme clusters; ignored marks stand
+        // alone.
+        assert_eq!(
+            clusters("a👍🏽🇫🇮🇸e\u{301}\u{200b}!").collect::<Vec<_>>(),
+            ["a", "👍🏽", "🇫🇮", "🇸", "e\u{301}", "\u{200b}", "!"]
+        );
+    }
+
+    #[test]
+    fn emoji_take_the_cells_terminals_give_them() {
+        // Widths measured in Ghostty 1.4 and kitty 0.51 (which agree on all of these).
+        for (text, cells) in [
+            ("👍🏽", 2),
+            ("🏳️‍🌈", 2),
+            ("👨‍👩‍👧", 2),
+            ("❤️", 2),
+            ("⚠️", 2),
+            ("1️⃣", 2),
+            ("🏴󠁧󠁢󠁳󠁣󠁴󠁿", 2),
+            ("❤", 1),
+            ("🏳", 1),
+            ("🌡", 1),
+            ("🇫🇮", 2),
+            ("🇫", 2),
+            ("🇫🇮🇸", 4),
+            ("a\u{200d}🌈", 3),
+            ("😀\u{200d}a", 3),
+            ("\u{1100}\u{1161}", 2),
+            ("a\u{200b}b", 2),
+        ] {
+            assert_eq!(text_width(text), cells, "{text}");
+        }
+        // A skin tone after a letter stands alone, as in Ghostty and iTerm2 (kitty joins them).
+        assert_eq!(text_width("a🏽"), 3);
+        // Soft hyphens are left out: Ghostty gives them a cell, kitty and iTerm2 don't.
+        assert_eq!(text_width("\u{ad}"), 0);
+    }
+
+    #[test]
+    fn a_grapheme_cluster_takes_one_cell_and_is_written_whole() {
+        let size = GridSize::new(6, 1);
+        let mut shown = Layer::new(size);
+        let mut next = Layer::new(size);
+        assert_eq!(next.text(0, 0, 6, "❤️e\u{301}!", TextStyle::default()), 4);
+        assert_eq!(next.row_text(0), "❤️\0e\u{301}!");
+        // Clear both cells before the heart (iTerm2 draws it in one) and move the cursor to the
+        // next cell after each multi-code-point cluster.
+        assert_eq!(
+            written(&mut shown, &next),
+            "⎋[1;1H⎋[0m  ⎋[1;1H❤️⎋[1;3He\u{301}⎋[1;4H!⎋[0m"
+        );
+        assert_eq!(written(&mut shown, &next), "");
+        // Do the same for a lone regional indicator, which tgk gives two cells.
+        let mut next = Layer::new(size);
+        next.text(0, 0, 6, "🇫ab", TextStyle::default());
+        assert_eq!(
+            written(&mut Layer::new(size), &next),
+            "⎋[1;1H⎋[0m  ⎋[1;1H🇫⎋[1;3Hab⎋[0m"
+        );
     }
 
     #[test]
