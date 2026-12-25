@@ -5,7 +5,7 @@ use std::fmt::{self, Write as _};
 use std::time::Duration;
 
 use tgk_core::json::Json;
-use tgk_core::{CellSize, ColorScheme, PixelSize, Rgba8};
+use tgk_core::{CellSize, ColorScheme, PixelSize, PointerShape, Rgba8};
 use tgk_protocol::kitty::Action;
 use tgk_protocol::reply::{
     CellPoints, DeviceAttributes, FeatureReply, ModeState, TerminalVersion, printable,
@@ -414,6 +414,38 @@ impl Capabilities {
         self.cell_points
             .filter(|_| self.names("iterm2"))
             .map(|points| points.scale)
+    }
+
+    /// Returns the cursor name to send in `OSC 22` for `shape`.
+    ///
+    /// Most terminals read CSS cursor names. iTerm2 reads only a fixed table of X11 cursor names
+    /// in `OSC 22` and shows its own default pointer for any other name. On iTerm2, each shape
+    /// uses the closest cursor in that table, falling back to the arrow for shapes without one
+    /// (such as `help` and the diagonal resizes).
+    #[must_use]
+    pub fn pointer_name(&self, shape: PointerShape) -> &'static str {
+        if !self.names("iterm2") {
+            return shape.css_name();
+        }
+        match shape {
+            PointerShape::Pointer => "hand2",
+            PointerShape::Text | PointerShape::VerticalText => "xterm",
+            PointerShape::Progress | PointerShape::Wait => "watch",
+            // iTerm2 shows a zoom cursor for `plus`, so `Cell` uses `crosshair`.
+            PointerShape::Cell | PointerShape::Crosshair => "crosshair",
+            // iTerm2 shows an open hand for `fleur`.
+            PointerShape::Move | PointerShape::Grab | PointerShape::Grabbing => "fleur",
+            PointerShape::NoDrop | PointerShape::NotAllowed => "X_cursor",
+            PointerShape::NResize => "based_arrow_up",
+            PointerShape::SResize => "based_arrow_down",
+            PointerShape::EResize => "right_side",
+            PointerShape::WResize => "left_side",
+            PointerShape::EwResize => "sb_h_double_arrow",
+            PointerShape::NsResize => "sb_v_double_arrow",
+            PointerShape::ZoomIn => "plus",
+            PointerShape::ZoomOut => "minus",
+            _ => "left_ptr",
+        }
     }
 
     /// Estimates the display's device pixel ratio from cell height (cells >= 23 px tall indicate
@@ -1228,6 +1260,30 @@ mod tests {
         );
         // Non-iTerm2 terminals do not scale mouse positions even when cell_points is set.
         assert_eq!(capabilities.mouse_point_scale(), None);
+    }
+
+    #[test]
+    fn iterm2_reads_x11_pointer_names() {
+        let mut capabilities = ghostty();
+        assert_eq!(capabilities.pointer_name(PointerShape::Pointer), "pointer");
+        capabilities.version = Some(TerminalVersion {
+            name: "iTerm2".into(),
+            version: Some("3.7.10".into()),
+        });
+        assert_eq!(capabilities.pointer_name(PointerShape::Pointer), "hand2");
+        assert_eq!(capabilities.pointer_name(PointerShape::Text), "xterm");
+        // Names iTerm2 3.7.10 shows a cursor for, from `-[PTYSession screenSetPointerShape:]` in
+        // iTerm2's source.
+        let known = "X_cursor arrow based_arrow_down based_arrow_up cross cross_reverse crosshair \
+                     fleur hand1 hand2 left_ptr left_side minus plus right_side sb_h_double_arrow \
+                     sb_left_arrow sb_right_arrow sb_up_arrow sb_v_double_arrow tcross watch xterm";
+        for shape in PointerShape::ALL {
+            let name = capabilities.pointer_name(shape);
+            assert!(
+                known.split(' ').any(|known| known == name),
+                "{shape}: {name}"
+            );
+        }
     }
 
     #[test]

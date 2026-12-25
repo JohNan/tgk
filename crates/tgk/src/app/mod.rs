@@ -2055,9 +2055,10 @@ impl App {
             return;
         }
         self.shape = shape;
+        let name = self.capabilities().pointer_name(shape);
         let mut batch = self.batch();
         self.framing.write(&mut batch, |out| {
-            sequence::pointer_shape(out, shape.css_name());
+            sequence::pointer_shape(out, name);
         });
         if let Err(error) = self.submit(batch) {
             warn!("failed to update pointer shape: {error}");

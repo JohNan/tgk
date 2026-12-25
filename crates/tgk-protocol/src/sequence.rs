@@ -184,13 +184,13 @@ pub fn end_synchronized_update(out: &mut Vec<u8>) {
     reset_mode(out, DecMode::SYNCHRONIZED_OUTPUT);
 }
 
-/// Sets the mouse pointer shape (`OSC 22 ; name ST`) using a CSS cursor name (e.g., `pointer` or
-/// `not-allowed`).
+/// Sets the mouse pointer shape (`OSC 22 ; name ST`) using a CSS cursor name (such as `pointer`
+/// or `not-allowed`) or an X11 cursor name (such as `hand2` or `X_cursor`).
 pub fn pointer_shape(out: &mut Vec<u8>, name: &str) {
     debug_assert!(
         name.bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte == b'-'),
-        "{name:?} is not a CSS cursor name"
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')),
+        "{name:?} is not a valid cursor name"
     );
     out.extend_from_slice(b"\x1b]22;");
     out.extend_from_slice(name.as_bytes());
@@ -607,6 +607,10 @@ mod tests {
         assert_eq!(
             golden(|out| pointer_shape(out, "not-allowed")),
             "⎋]22;not-allowed⎋\\"
+        );
+        assert_eq!(
+            golden(|out| pointer_shape(out, "X_cursor")),
+            "⎋]22;X_cursor⎋\\"
         );
         assert_eq!(golden(reset_pointer_shape), "⎋]22;⎋\\");
     }

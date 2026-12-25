@@ -668,7 +668,17 @@ fn run_until_redraw(app: &mut App, deadline: Instant) -> bool {
 
 #[test]
 fn surfaces_without_a_renderer_choose_their_pointer_shape() {
-    let session = Harness::new(Profile::ghostty())
+    choose_a_pointer_shape(Profile::ghostty(), "pointer");
+}
+
+#[test]
+fn in_iterm2_pointer_shapes_take_x11_names() {
+    choose_a_pointer_shape(Profile::iterm2(), "hand2");
+}
+
+/// Checks that setting a surface's pointer shape sends `name` for the given terminal `profile`.
+fn choose_a_pointer_shape(profile: Profile, name: &str) {
+    let session = Harness::new(profile)
         .run(|| {
             let mut app = App::open(Options::default()).expect("the app opens");
             let surface = app
@@ -700,7 +710,10 @@ fn surfaces_without_a_renderer_choose_their_pointer_shape() {
     let (outcome, output) = finish(session);
     assert!(outcome.status.success(), "{output}");
     assert!(output.ends_with("<Quit><moves 1>"), "{output:?}");
-    assert!(output.contains("\x1b]22;pointer\x1b\\"), "{output:?}");
+    assert!(
+        output.contains(&format!("\x1b]22;{name}\x1b\\")),
+        "{output:?}"
+    );
 }
 
 /// Returns the CPU time consumed by this process.
