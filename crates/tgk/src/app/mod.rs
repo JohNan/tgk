@@ -825,6 +825,7 @@ impl App {
             updates: capabilities.graphics.updates,
             atomic: capabilities.replaces_images_atomically(),
             transient: capabilities.accepts_transient_hint(),
+            old_kitty: capabilities.edits_like_old_kitty(),
             framing: self.framing,
             color_correction: self.color_correction(),
             ..Config::default()

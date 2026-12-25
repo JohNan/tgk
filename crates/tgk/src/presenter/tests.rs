@@ -104,6 +104,11 @@ impl Rig {
             },
             TestMedia::default(),
         );
+        let model = if config.old_kitty {
+            model.like_old_kitty()
+        } else {
+            model
+        };
         Self {
             model,
             store,

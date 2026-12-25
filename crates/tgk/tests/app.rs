@@ -136,12 +136,7 @@ fn fullscreen_surfaces_present_frames_and_the_terminal_is_restored() {
 #[test]
 fn kitty_without_feature_queries_gets_no_transient_hint() {
     // kitty before 0.48 rejects commands with unknown keys like `N`.
-    let mut profile = Profile::kitty();
-    profile.version = Some("kitty(0.45.0)");
-    if let Some(graphics) = &mut profile.graphics {
-        graphics.feature_queries = false;
-    }
-    let session = Harness::new(profile)
+    let session = Harness::new(Profile::kitty_0_45())
         .run(|| {
             let mut app = App::open(Options::default()).expect("the app opens");
             let surface = app
@@ -926,7 +921,19 @@ fn changes_never_cover_another_surface() {
 
 #[test]
 fn embedded_surfaces_leave_an_exact_picture_behind() {
-    let session = Harness::new(Profile::ghostty().over_ssh())
+    leave_an_exact_picture_behind(Profile::ghostty(), |model| model);
+}
+
+#[test]
+fn in_old_kitty_embedded_surfaces_leave_an_exact_picture_behind() {
+    leave_an_exact_picture_behind(Profile::kitty_0_45(), TerminalModel::like_old_kitty);
+}
+
+/// Verifies that closing an embedded surface over SSH leaves its exact picture under `profile`,
+/// in a model configured with `traits`.
+fn leave_an_exact_picture_behind(profile: Profile, traits: fn(TerminalModel) -> TerminalModel) {
+    let cell = profile.cell_size.expect("a cell size");
+    let session = Harness::new(profile.over_ssh())
         .size(40, 12)
         .run(|| {
             let options = Options::default().color_correction(ColorCorrection::Off);
@@ -955,10 +962,10 @@ fn embedded_surfaces_leave_an_exact_picture_behind() {
     let geometry = tgk_protocol::model::Geometry {
         cols: 40,
         rows: 12,
-        cell_width: 16,
-        cell_height: 34,
+        cell_width: cell.width_px,
+        cell_height: cell.height_px,
     };
-    let mut model = TerminalModel::with_media(geometry, Inflating);
+    let mut model = traits(TerminalModel::with_media(geometry, Inflating));
     model.feed(&outcome.output[start..]);
     let canvas = model.rasterize(tgk_protocol::model::Area {
         col: 0,

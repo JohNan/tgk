@@ -243,6 +243,16 @@ impl Profile {
         }
     }
 
+    /// kitty 0.45.0 (same as kitty 0.51.1, but without feature queries).
+    #[must_use]
+    pub fn kitty_0_45() -> Self {
+        Self {
+            version: Some("kitty(0.45.0)"),
+            graphics: Some(GraphicsProfile::local(ErrorStyle::Kitty, false)),
+            ..Self::kitty()
+        }
+    }
+
     /// iTerm2 3.7.10 on a Retina display (all local transports, feature queries, no image updates,
     /// all keyboard flags, 14×34 px cells reported as 7×17 pt by `CSI 16 t`, light colors).
     #[must_use]

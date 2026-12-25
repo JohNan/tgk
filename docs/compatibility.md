@@ -48,6 +48,7 @@ Tested: kitty 0.51.1.
 Everything works. Over shared memory, every `tg bench` workload holds 60 fps at full resolution.
 
 - **SSH:** kitty decodes inline pictures more slowly than Ghostty. Scrolling and small updates still run at 60 fps over SSH, while updating an entire full-size window runs at about 40 fps.
+- **Before 0.49:** Over SSH, these versions put large updates to a picture in a hidden animation frame, and 0.45 through 0.48 blend translucent updates into the pixels they should replace. tgk works around both automatically. Tested with kitty 0.45.0.
 - **Shortcuts:** kitty intercepts a few shortcuts that `tg web` also uses, such as ⌘L and ⌘R. The Ctrl equivalents always work, and [Keyboard shortcuts in `tg web`](troubleshooting.md#keyboard-shortcuts-in-tg-web) shows how to pass the others through.
 
 ## iTerm2

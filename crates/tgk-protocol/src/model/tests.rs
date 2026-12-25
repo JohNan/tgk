@@ -1047,6 +1047,25 @@ mod frame_edits {
     }
 
     #[test]
+    fn need_extra_keys_in_old_kitty() {
+        let [black, clear] = [[0, 0, 0, 255], [9, 9, 9, 128]].map(|rgba| solid(40, 30, rgba));
+        let edit = FrameEdit::root(id(1), Pixels::rgba(40, 30, Medium::Inline(&clear)), 0, 0);
+        let mut old_kitty = model().like_old_kitty();
+        show(&mut old_kitty, 1, 40, 30, &black);
+        feed(&mut old_kitty, |out| edit.encode(out));
+        let image = old_kitty.image(1).unwrap();
+        assert_eq!((image.frame_count(), image.pixels()), (2, &black[..]));
+        feed(&mut old_kitty, |out| edit.for_old_kitty().encode(out));
+        assert_eq!(old_kitty.image(1).unwrap().pixels(), clear);
+        assert_clean(&old_kitty);
+        // Other terminals should not get them.
+        let mut model = model();
+        show(&mut model, 1, 40, 30, &black);
+        feed(&mut model, |out| edit.for_old_kitty().encode(out));
+        assert_eq!(rules(&model), [Rule::ContinuationKeys]);
+    }
+
+    #[test]
     fn are_clipped_to_the_image() {
         let mut model = model();
         show(&mut model, 1, 2, 2, &solid(2, 2, [0, 0, 0, 255]));

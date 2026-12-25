@@ -155,6 +155,8 @@ pub struct Model<M = InMemory> {
     identified: bool,
     /// Whether an existing image stays visible until a chunked replacement finishes.
     keeps_replaced: bool,
+    /// Whether to behave like kitty 0.45 through 0.48.
+    old_kitty: bool,
 }
 
 impl Model<InMemory> {
@@ -201,6 +203,7 @@ impl<M: Media> Model<M> {
             passing_through: false,
             identified: false,
             keeps_replaced: false,
+            old_kitty: false,
         }
     }
 
@@ -335,6 +338,17 @@ impl<M: Media> Model<M> {
     #[must_use]
     pub fn keeping_replaced_images(mut self) -> Self {
         self.keeps_replaced = true;
+        self
+    }
+
+    /// Simulates kitty 0.45 through 0.48.
+    ///
+    /// Those versions ignore feature queries and mishandle frame edits (`a=f`). They target the
+    /// frame in the last chunk's `r` key (appending a new frame if omitted) and overwrite pixels
+    /// when `C=1`, ignoring `X=1`.
+    #[must_use]
+    pub fn like_old_kitty(mut self) -> Self {
+        self.old_kitty = true;
         self
     }
 

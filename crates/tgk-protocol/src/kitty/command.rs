@@ -272,7 +272,7 @@ impl<'a> Transmit<'a> {
         if let Some(placement) = &self.placement {
             placement.write_keys(&mut command);
         }
-        command.finish_with(self.quiet, &self.pixels, false);
+        command.finish_with(self.quiet, &self.pixels, |_| {});
     }
 }
 
@@ -317,7 +317,7 @@ impl<'a> Query<'a> {
         let mut command = Command::start(out, b'q', self.framing);
         command.number(b'i', self.id.get());
         self.pixels.write_keys(&mut command);
-        command.finish_with(self.quiet, &self.pixels, false);
+        command.finish_with(self.quiet, &self.pixels, |_| {});
     }
 }
 
@@ -497,6 +497,7 @@ pub struct FrameEdit<'a> {
     background: Option<u32>,
     gap: Option<i32>,
     transient: bool,
+    old_kitty: bool,
     quiet: Quiet,
     framing: Framing,
 }
@@ -514,6 +515,7 @@ impl<'a> FrameEdit<'a> {
             background: None,
             gap: None,
             transient: false,
+            old_kitty: false,
             quiet: Quiet::Normal,
             framing: Framing::Direct,
         }
@@ -572,6 +574,17 @@ impl<'a> FrameEdit<'a> {
         self
     }
 
+    /// Adds keys that work around two bugs in kitty before 0.49.
+    ///
+    /// For multi-chunk edits, those versions read the target frame (`r`) from the last chunk and
+    /// add a hidden frame if it is missing, so this repeats `r` on every chunk. Versions 0.45
+    /// through 0.48 also ignore `X=1` and use `C=1` to overwrite pixels. The protocol has neither
+    /// key in these places, so use this only for those versions.
+    pub const fn for_old_kitty(mut self) -> Self {
+        self.old_kitty = true;
+        self
+    }
+
     /// Sets the terminal response level (`q`).
     pub const fn quiet(mut self, quiet: Quiet) -> Self {
         self.quiet = quiet;
@@ -598,8 +611,14 @@ impl<'a> FrameEdit<'a> {
             command.signed(b'z', gap);
         }
         command.flag(b'X', self.overwrite);
+        command.flag(b'C', self.overwrite && self.old_kitty);
         command.optional(b'Y', self.background);
-        command.finish_with(self.quiet, &self.pixels, true);
+        command.finish_with(self.quiet, &self.pixels, |chunk| {
+            chunk.letter(b'a', b'f');
+            if self.old_kitty {
+                chunk.optional(b'r', self.edit.map(NonZeroU32::get));
+            }
+        });
     }
 }
 
@@ -955,7 +974,8 @@ struct Command<'o> {
     first: bool,
 }
 
-/// Worst-case per-chunk non-payload overhead (unframed): `;`, `ESC \`, `ESC _ G`, and `a=f,q=2,m=1`.
+/// Worst-case per-chunk non-payload overhead (unframed): `;`, `ESC \`, `ESC _ G` and
+/// `a=f,r=2,q=2,m=1`.
 const CHUNK_FRAMING: usize = 24;
 
 /// Additional per-chunk overhead for tmux passthrough: `ESC P tmux;`, doubled escapes, and `ESC \`.
@@ -992,7 +1012,9 @@ impl<'o> Command<'o> {
 
     /// Writes `q`, base64-encodes the payload (chunking large inline payloads into `CHUNK_LEN`
     /// sequences), and terminates the command. Non-inline paths/names are never chunked.
-    fn finish_with(mut self, quiet: Quiet, pixels: &Pixels<'_>, frame: bool) {
+    ///
+    /// `continue_with` writes any extra keys (beyond `q` and `m`) on continuation chunks.
+    fn finish_with(mut self, quiet: Quiet, pixels: &Pixels<'_>, continue_with: impl Fn(&mut Self)) {
         self.quiet(quiet);
         let payload = pixels.medium.payload();
         let per_chunk = CHUNK_LEN / 4 * 3;
@@ -1021,9 +1043,7 @@ impl<'o> Command<'o> {
             if remaining > 0 {
                 self.begin();
                 self.first = true;
-                if frame {
-                    self.letter(b'a', b'f');
-                }
+                continue_with(&mut self);
                 self.quiet(quiet);
             }
         }

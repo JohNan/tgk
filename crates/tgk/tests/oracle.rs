@@ -42,9 +42,16 @@ fn kitty() -> Option<PathBuf> {
     kitty
 }
 
-/// Runs `scenario` in a simulated Kitty-over-SSH PTY and returns the raw output byte stream.
-fn stream_of(kitty: &Path, scenario: fn()) -> Vec<u8> {
-    let session = Harness::new(Profile::kitty().over_ssh())
+/// Returns `true` if `kitty` is older than 0.50, the first version to answer feature queries.
+fn is_old(kitty: &Path) -> bool {
+    let check = "from kitty.constants import version; print(version < (0, 50))";
+    let output = Command::new(kitty).args(["+runpy", check]).output();
+    output.expect("kitty runs").stdout == b"True\n"
+}
+
+/// Runs `scenario` in a PTY simulating `profile` over SSH and returns the raw output byte stream.
+fn stream_of(kitty: &Path, profile: Profile, scenario: fn()) -> Vec<u8> {
+    let session = Harness::new(profile.over_ssh())
         .size(COLS, ROWS)
         .env("TGK_KITTY", kitty)
         .run(scenario)
@@ -354,16 +361,21 @@ fn agree(name: &str, scenario: fn()) {
     let Some(kitty) = kitty() else {
         return;
     };
-    let stream = stream_of(&kitty, scenario);
-    let checkpoints = checkpoints(&stream);
-    let states = kitty_states(&kitty, name, &stream, &checkpoints);
     let geometry = Geometry {
         cols: COLS,
         rows: ROWS,
         cell_width: CELL_WIDTH,
         cell_height: CELL_HEIGHT,
     };
+    let mut profile = Profile::kitty();
     let mut model = Model::with_media(geometry, Inflating);
+    if is_old(&kitty) {
+        profile = Profile::kitty_0_45();
+        model = model.like_old_kitty();
+    }
+    let stream = stream_of(&kitty, profile, scenario);
+    let checkpoints = checkpoints(&stream);
+    let states = kitty_states(&kitty, name, &stream, &checkpoints);
     let mut images: HashMap<u64, Held> = HashMap::new();
     let mut fed = 0;
     let mut drawn = 0;

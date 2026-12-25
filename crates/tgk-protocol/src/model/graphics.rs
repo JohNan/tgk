@@ -41,6 +41,8 @@ pub(super) struct Load {
     id: u32,
     /// Original stacking index when replacing an existing image.
     slot: Option<usize>,
+    /// 1-based frame to edit (`r`), or `0` to add one.
+    frame: u32,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -166,7 +168,8 @@ impl<M: Media> Model<M> {
         };
         if continues(&command) {
             let wrong_action = command.has(b'a') && load.purpose != Purpose::Edit;
-            if wrong_action || command.quiet() != load.command.quiet() {
+            let names_frame = command.has(b'r') && !self.old_kitty;
+            if wrong_action || names_frame || command.quiet() != load.command.quiet() {
                 self.violate(Rule::ContinuationKeys);
             }
             return self.extend_load(&command, payload);
@@ -200,6 +203,9 @@ impl<M: Media> Model<M> {
         }
         if command.quiet() != 0 {
             load.quiet = command.quiet();
+        }
+        if self.old_kitty {
+            load.frame = command.get(b'r');
         }
         if !command.more()
             && let Some(load) = self.load.take()
@@ -264,6 +270,7 @@ impl<M: Media> Model<M> {
         }
         let mut load = Load {
             quiet: command.quiet(),
+            frame: command.get(b'r'),
             command,
             purpose,
             data,
@@ -291,6 +298,7 @@ impl<M: Media> Model<M> {
             quiet,
             id,
             slot,
+            frame,
         } = load;
         let mut keys = ReplyKeys::of(&command);
         keys.id = id;
@@ -338,7 +346,7 @@ impl<M: Media> Model<M> {
             Purpose::Edit => {
                 let frames = self.image(id).map_or(0, Image::frame_count);
                 // Omitting `r=` or naming a nonexistent frame appends a new frame.
-                let frame = match usize_from(command.get(b'r')) {
+                let frame = match usize_from(frame) {
                     number if (1..=frames).contains(&number) => number,
                     _ => frames + 1,
                 };
@@ -502,6 +510,7 @@ impl<M: Media> Model<M> {
         if translucent && command.get(b'f') == 100 && self.image(id).is_some_and(Image::is_rgb) {
             self.violate(Rule::RgbaEditOfRgbImage { id });
         }
+        let overwrite = if self.old_kitty { b'C' } else { b'X' };
         let store = &mut self.screen_mut().store;
         let image = store
             .find(id)
@@ -525,7 +534,7 @@ impl<M: Media> Model<M> {
             image.frames.push(Arc::new(base));
         }
         // RGB patches are opaque so they replace directly; RGBA patches blend unless `X=1`.
-        let replace = command.get(b'X') == 1 || patch.rgb;
+        let replace = command.get(overwrite) == 1 || patch.rgb;
         let (x, y) = (command.get(b'x'), command.get(b'y'));
         let (image_width, image_height) = (image.width, image.height);
         let rgba = image.frame_mut(number).ok_or(NOT_FOUND)?;
@@ -766,7 +775,7 @@ impl<M: Media> Model<M> {
     /// Replies to a feature query (`a=q,e=…`), echoing every supported non-default key in kitty's order.
     fn feature_query(&mut self, command: &Command) {
         let (id, quiet) = (command.id(), command.quiet());
-        if id == 0 || quiet >= 1 {
+        if self.old_kitty || id == 0 || quiet >= 1 {
             return;
         }
         self.replies.extend_from_slice(b"\x1b_Gi=");
@@ -998,7 +1007,7 @@ fn supported_keys(action: u8) -> Option<Vec<(u8, Echo)>> {
 }
 
 fn continues(command: &Command) -> bool {
-    command.only(b"amq") && command.letter(b'a').is_none_or(|action| action == b'f')
+    command.only(b"amqr") && command.letter(b'a').is_none_or(|action| action == b'f')
 }
 
 /// Slices a shared-memory or file buffer according to `O` (offset) and `S` (size).

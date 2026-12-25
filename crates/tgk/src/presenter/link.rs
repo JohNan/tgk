@@ -943,10 +943,8 @@ impl Presenter {
         let same = matches!(self.layout, Layout::Single { size, .. } if size == encoded.size);
         if same && self.shown != Shown::Unknown && link.updates.edits {
             self.write_check(link, out, now);
-            FrameEdit::root(self.image_id(), link.pixels(encoded), 0, 0)
-                .quiet(Quiet::Silent)
-                .framing(self.config.framing)
-                .encode(out);
+            let edit = FrameEdit::root(self.image_id(), link.pixels(encoded), 0, 0);
+            self.config.write_edit(edit, Quiet::Silent, out);
         } else {
             self.write_image(link, encoded, out, now);
         }
@@ -995,10 +993,8 @@ impl Presenter {
         link.checked_at = Some(now);
         let (id, placing) = (self.image_id(), self.config.placing());
         if link.updates.edits {
-            FrameEdit::root(id, first_pixel(&self.shadow), 0, 0)
-                .quiet(placing.quiet)
-                .framing(placing.framing)
-                .encode(out);
+            let edit = FrameEdit::root(id, first_pixel(&self.shadow), 0, 0);
+            self.config.write_edit(edit, placing.quiet, out);
         } else {
             Put::new(id, place(self.geometry.rect(), placing, out))
                 .quiet(placing.quiet)
@@ -1046,12 +1042,8 @@ impl Presenter {
             } else {
                 // Create the hidden frame as a copy of `SHOWN` (the protocol requires at least one
                 // pixel payload).
-                FrameEdit::new(id, first_pixel(&self.shadow))
-                    .base(SHOWN)
-                    .overwrite()
-                    .quiet(Quiet::Silent)
-                    .framing(framing)
-                    .encode(out);
+                let copy = FrameEdit::new(id, first_pixel(&self.shadow)).base(SHOWN);
+                self.config.write_edit(copy.overwrite(), Quiet::Silent, out);
             }
             for &(rect, source) in &link.moves {
                 compose(SHOWN, HIDDEN, rect, source, out);
@@ -1083,13 +1075,11 @@ impl Presenter {
     ) -> bool {
         let encoded = link.encode(&mut self.stager, &self.shadow, rect, detail, true);
         encoded.count(rect.area(), tally);
-        FrameEdit::new(id, link.pixels(encoded))
+        let edit = FrameEdit::new(id, link.pixels(encoded))
             .edit(frame)
             .at(rect.x, rect.y)
-            .overwrite()
-            .quiet(Quiet::Silent)
-            .framing(self.config.framing)
-            .encode(out);
+            .overwrite();
+        self.config.write_edit(edit, Quiet::Silent, out);
         encoded.exact
     }
 

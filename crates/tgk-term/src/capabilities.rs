@@ -546,6 +546,16 @@ impl Capabilities {
             })
     }
 
+    /// Returns `true` if partial image edits (`a=f`) need the
+    /// [`FrameEdit::for_old_kitty`](tgk_protocol::kitty::FrameEdit::for_old_kitty) workaround.
+    ///
+    /// Matches kitty versions that do not answer feature queries (added in 0.50). This includes
+    /// kitty 0.49, which does not need the extra keys but ignores them.
+    #[must_use]
+    pub fn edits_like_old_kitty(&self) -> bool {
+        self.names("kitty") && self.graphics.features.is_empty()
+    }
+
     /// Returns the light/dark color scheme that rendered content should match.
     ///
     /// Derived from the actual background color when known, falling back to the terminal's
@@ -1548,19 +1558,22 @@ mod tests {
     }
 
     #[test]
-    fn kitty_gets_the_transient_hint_once_a_feature_query_confirms_it() {
+    fn kitty_counts_as_old_until_it_answers_feature_queries() {
         let mut capabilities = ghostty();
         assert!(capabilities.accepts_transient_hint());
+        assert!(!capabilities.edits_like_old_kitty());
         capabilities.version = Some(TerminalVersion {
             name: "kitty".into(),
             version: Some("0.45.0".into()),
         });
         assert!(!capabilities.accepts_transient_hint());
+        assert!(capabilities.edits_like_old_kitty());
         capabilities.graphics.features = vec![FeatureReply {
             action: Action::TransmitAndDisplay,
             keys: vec![(b'N', "1".into())],
         }];
         assert!(capabilities.accepts_transient_hint());
+        assert!(!capabilities.edits_like_old_kitty());
     }
 
     #[test]

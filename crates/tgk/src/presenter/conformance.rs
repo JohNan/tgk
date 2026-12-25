@@ -9,6 +9,7 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use tgk_core::{AlphaMode, CellPos, FrameBuffer, GridSize, PixelPoint, PixelRect, RegionScratch};
+use tgk_protocol::model::Image;
 
 use super::tests::{CELL, Link, Rig, SURFACE, pattern, run_motion, scaling, updates};
 use super::*;
@@ -283,20 +284,19 @@ struct Forms {
     laid: usize,
 }
 
-/// Runs random scrolls, edits, and pauses for a terminal supporting `updates` at varying link
-/// speeds, verifying the final image is exact once the surface settles.
-fn changes_conform(updates: ImageUpdates, seed: u64, forms: &mut Forms) {
+/// Runs random scrolls, edits and pauses with `config` at varying link speeds, verifying the
+/// final image is exact once the surface settles.
+fn changes_conform(config: Config, seed: u64, forms: &mut Forms) {
     let mut rig = Rig::with(
         Transport::Inline,
         MOVING_SURFACE,
         Config {
             tile_size: 96,
-            updates,
             scale: ScaleConfig {
                 enabled: seed.is_multiple_of(2),
                 ..ScaleConfig::default()
             },
-            ..Config::default()
+            ..config
         },
     );
     // Allow overlay patches, as an application does when no other surface overlaps this one.
@@ -351,6 +351,9 @@ fn changes_conform(updates: ImageUpdates, seed: u64, forms: &mut Forms) {
         }
         rig.presenter.estimates = Estimates::measured(throughput);
         assert!(rig.errors.is_empty(), "step {step}: {:?}", rig.errors);
+        // Old kitty adds a frame for each edit that it misplaces.
+        let frames = rig.model.images().iter().map(Image::frame_count).max();
+        assert!(frames <= Some(2), "step {step}: {frames:?} frames");
     }
     rig.settle();
     rig.assert_shows(&scene.frame());
@@ -381,9 +384,22 @@ fn content_moves_unharmed_while_the_image_is_checked_for() {
 fn changes_over_a_link_conform() {
     let mut forms = Forms::default();
     for seed in 0..8 {
-        changes_conform(ImageUpdates::ALL, seed, &mut forms);
+        changes_conform(Config::default(), seed, &mut forms);
     }
     assert!(forms.reused > 50 && forms.coarse > 10, "{forms:?}");
+}
+
+#[test]
+fn changes_over_a_link_conform_in_old_kitty() {
+    let config = Config {
+        transient: false,
+        old_kitty: true,
+        ..Config::default()
+    };
+    // Scenes with translucent content, which old kitty blends.
+    for seed in [2, 3] {
+        changes_conform(config, seed, &mut Forms::default());
+    }
 }
 
 #[test]
@@ -398,7 +414,11 @@ fn changes_over_a_link_conform_without_every_update() {
     let mut forms = Forms::default();
     for (index, updates) in (1..).zip(terminals) {
         for seed in [0, 1, 3] {
-            changes_conform(updates, 100 * index + seed, &mut forms);
+            let config = Config {
+                updates,
+                ..Config::default()
+            };
+            changes_conform(config, 100 * index + seed, &mut forms);
         }
     }
     assert!(forms.laid > 10, "{forms:?}");

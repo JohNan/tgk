@@ -49,7 +49,9 @@ use tgk_core::kernel::Downscaler;
 use tgk_core::{
     CellPos, CellRect, CellSize, FrameHandle, GridSize, PixelFormat, PixelRect, PixelSize,
 };
-use tgk_protocol::kitty::{Delete, ImageId, Pixels, Placement, PlacementId, Quiet, Transmit};
+use tgk_protocol::kitty::{
+    Delete, FrameEdit, ImageId, Pixels, Placement, PlacementId, Quiet, Transmit,
+};
 use tgk_protocol::reply::GraphicsReply;
 use tgk_protocol::sequence::{self, Framing};
 use tgk_term::ImageUpdates;
@@ -150,6 +152,8 @@ pub(crate) struct Config {
     pub(crate) atomic: bool,
     /// True if uploads can carry the transient hint (`N=1`).
     pub(crate) transient: bool,
+    /// True if partial edits need the extra keys of [`FrameEdit::for_old_kitty`].
+    pub(crate) old_kitty: bool,
     /// True when nothing sits between this surface and terminal text, allowing small inline
     /// updates to be drawn as overlays when in-place edits are unavailable.
     pub(crate) overlays: bool,
@@ -200,6 +204,7 @@ impl Default for Config {
             updates: ImageUpdates::ALL,
             atomic: false,
             transient: true,
+            old_kitty: false,
             overlays: false,
             framing: Framing::Direct,
             color_correction: ColorCorrection::Off,
@@ -243,6 +248,16 @@ impl Config {
             && self.anchoring == Anchoring::Cells
             && self.updates.png
             && !self.updates.edits
+    }
+
+    /// Writes a partial `edit` with the framing and keys the terminal needs.
+    fn write_edit(&self, edit: FrameEdit<'_>, quiet: Quiet, out: &mut Vec<u8>) {
+        let edit = edit.quiet(quiet).framing(self.framing);
+        if self.old_kitty {
+            edit.for_old_kitty().encode(out);
+        } else {
+            edit.encode(out);
+        }
     }
 
     /// Builds placement parameters and reply quietness for graphics commands.
