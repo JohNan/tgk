@@ -135,7 +135,7 @@ When filing a bug report, please include `tg doctor --json`, a `-vv` log if rele
 | `0` | Success |
 | `1` | General error (see stderr for details) |
 | `2` | Invalid command-line argument or `TGK_*` environment variable |
-| `3` | Terminal doesn't support required graphics features (no Kitty graphics, tmux passthrough disabled, or missing cell size) |
+| `3` | Terminal doesn't support required graphics features |
 | `4` | Command requires the Ladybird host, which isn't available |
 | `130` | Interrupted via `Ctrl+C` |
 | `128 + N` | Terminated by signal `N` |

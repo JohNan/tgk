@@ -1220,8 +1220,9 @@ impl Presenter {
     }
 
     /// The terminal reported an error for one of this surface's images: what it shows is not
-    /// known any more, so the next frame redraws everything.
-    pub(crate) fn on_error(&mut self, reply: &GraphicsReply) {
+    /// known any more, so the next frame redraws everything. Returns the sequence number of the
+    /// rejected frame (the oldest frame in flight, because the terminal answers in order).
+    pub(crate) fn on_error(&mut self, reply: &GraphicsReply) -> Option<u64> {
         warn!(
             "terminal rejected graphics command for image {}: {}; redrawing surface",
             reply.image.map_or(0, ImageId::get),
@@ -1232,6 +1233,7 @@ impl Presenter {
                 .map_or_else(String::new, ToString::to_string)
         );
         self.forget_images();
+        self.in_flight.front().map(|frame| frame.seq)
     }
 
     /// Takes what the terminal shows of the surface to be unknown: the next presentation sends

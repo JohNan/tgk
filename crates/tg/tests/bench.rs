@@ -139,6 +139,19 @@ fn a_terminal_without_graphics_is_a_missing_capability() {
 }
 
 #[test]
+fn a_transport_the_terminal_rejects_is_a_missing_capability() {
+    let (outcome, output) = tg(
+        Profile::ghostty().over_ssh(),
+        &["--transport", "shm", "bench", "--workload", "motion"],
+    );
+    assert_eq!(outcome.status.code(), Some(3), "{output:?}");
+    assert!(
+        output.contains("Error: terminal rejected shared memory transport: EBADF: invalid data"),
+        "{output:?}"
+    );
+}
+
+#[test]
 fn pages_are_measured_as_they_move() {
     if !host_found() {
         return;

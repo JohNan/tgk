@@ -1653,6 +1653,7 @@ impl App {
                 scale: sent.scale,
                 strategy: sent.strategy,
                 rtt: None,
+                rejected: false,
             };
             surface.metrics.record(record);
             if let Some(trace) = &mut self.trace {
@@ -2184,7 +2185,11 @@ impl App {
                         .find(|surface| surface.presenter.owns(image))
                 });
                 match owner {
-                    Some(surface) => surface.presenter.on_error(&reply),
+                    Some(surface) => {
+                        if let Some(seq) = surface.presenter.on_error(&reply) {
+                            surface.metrics.rejected(seq);
+                        }
+                    }
                     // A refusal for `show_image` arrives before its trailing fence reply.
                     None if reply
                         .image

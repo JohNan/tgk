@@ -109,6 +109,7 @@ mod tests {
             scale: 0.5,
             strategy: Strategy::Tiled,
             rtt: None,
+            rejected: false,
         };
         trace.present(1, &record);
         trace.flight(1, 3, sent_at, sent_at + Duration::from_micros(700));

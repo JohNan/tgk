@@ -126,6 +126,10 @@ enum Error {
         source: io::Error,
     },
     App(tgk::AppError),
+    Transport {
+        transport: tgk::Transport,
+        reason: String,
+    },
     NotTheTerminal,
     Usage(&'static str),
     Conflict {
@@ -170,7 +174,8 @@ impl Error {
             Self::Environment(_) | Self::Usage(_) | Self::Conflict { .. } | Self::Address(_) => {
                 USAGE
             }
-            Self::App(
+            Self::Transport { .. }
+            | Self::App(
                 tgk::AppError::NoGraphics
                 | tgk::AppError::NoPassthrough
                 | tgk::AppError::NoCellSize,
@@ -217,6 +222,11 @@ impl fmt::Display for Error {
                 write!(f, "couldn't open log file {}: {source}", path.display())
             }
             Self::App(error) => error.fmt(f),
+            Self::Transport { transport, reason } => write!(
+                f,
+                "terminal rejected {transport} transport: {reason} (run `tg doctor` to see what \
+                 works)"
+            ),
             Self::NotTheTerminal => {
                 f.write_str("stdout is not a terminal; run tg directly without redirecting output")
             }
@@ -256,7 +266,8 @@ impl std::error::Error for Error {
             Self::Ladybird(error) | Self::Decode { source: error, .. } => Some(error),
             Self::Capture(error) => Some(error),
             Self::OutputFile { source, .. } | Self::Input { source, .. } => Some(source),
-            Self::NotTheTerminal
+            Self::Transport { .. }
+            | Self::NotTheTerminal
             | Self::Usage(_)
             | Self::Conflict { .. }
             | Self::Address(_)

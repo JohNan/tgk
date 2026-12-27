@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use tgk::json::Json;
 use tgk::ladybird::{LadybirdError, LadybirdRenderer};
-use tgk::term::Capabilities;
+use tgk::term::{self, Capabilities, Graphics};
 use tgk::{
     App, AppError, DisplayMode, DynamicResolution, Event, FrameRecord, Options, PixelSize,
     RendererEvent, Shortcuts, Step, Strategy, Summary, SurfaceId, SurfaceOptions,
@@ -102,7 +102,10 @@ pub(crate) fn run(bench: &Bench, global: &GlobalOptions) -> Result<(), Error> {
     let duration = bench.duration.map_or(DURATION, value::Seconds::get);
     let (capabilities, max_fps) = probe(session::options(global, None))?;
     let transports = match session::transport(global) {
-        Some(transport) => vec![transport],
+        Some(transport) => {
+            require(transport, &capabilities.graphics)?;
+            vec![transport]
+        }
         None => Transport::working(&capabilities.graphics).collect(),
     };
     let setting = Setting {
@@ -149,6 +152,22 @@ fn probe(options: Options) -> Result<(Capabilities, f64), Error> {
         return Err(Error::App(AppError::no_graphics(&capabilities)));
     }
     Ok((capabilities, max_fps))
+}
+
+// Stop early if the probe ruled out `transport`. Untested transports still run, and any frames
+// the terminal rejects count as lost.
+fn require(transport: Transport, graphics: &Graphics) -> Result<(), Error> {
+    let probed = match transport {
+        Transport::SharedMemory => &graphics.shared_memory,
+        Transport::TempFile => &graphics.temp_file,
+        _ => &graphics.inline,
+    };
+    let reason = match probed {
+        term::Transport::Failed(error) => error.clone(),
+        term::Transport::NoReply => probed.to_string(),
+        _ => return Ok(()),
+    };
+    Err(Error::Transport { transport, reason })
 }
 
 fn identity(capabilities: &Capabilities) -> (String, Option<String>) {
@@ -386,15 +405,15 @@ impl Collector {
         }
     }
 
-    // Drain all frames up through the latest answered fence; any unanswered earlier frames are
-    // lost because fences are acknowledged in order.
+    // Drain frames through the latest settled one (answered or rejected). Unanswered earlier
+    // frames are lost because fences are acknowledged in order.
     fn take(&mut self, app: &App) {
         let Some(metrics) = app.metrics(self.surface) else {
             return;
         };
         let answered = metrics
             .records()
-            .filter(|record| record.rtt.is_some())
+            .filter(|record| record.rtt.is_some() || record.rejected)
             .map(|record| record.seq)
             .max()
             .unwrap_or(0);
@@ -426,14 +445,15 @@ impl Collector {
             .filter(|record| record.scale < FULL)
             .map(|record| record.sent_at)
             .max()?;
-        let refined = self
+        // Skip lost and rejected frames: tgk redraws after those, and the redraw is what shows.
+        let (sent, rtt) = self
             .records
             .iter()
-            .find(|record| record.sent_at > last && record.scale >= FULL)?;
-        let sent = refined.sent_at.duration_since(last);
+            .filter(|record| record.sent_at > last && record.scale >= FULL)
+            .find_map(|record| Some((record.sent_at.duration_since(last), record.rtt?)))?;
         Some(Refinement::Refined {
             sent,
-            shown: sent + refined.rtt?,
+            shown: sent + rtt,
         })
     }
 }
@@ -713,7 +733,48 @@ fn json_report(setting: &Setting, runs: &[Run]) -> Json {
 
 #[cfg(test)]
 mod tests {
+    use tgk_term::harness::{Harness, Profile};
+
     use super::*;
+    use crate::cli::GlobalArgs;
+
+    #[test]
+    fn rejected_frames_count_as_lost() {
+        // Over SSH, the terminal rejects every shared-memory frame. `tg bench` stops before
+        // running that transport, so call the runner directly.
+        let session = Harness::new(Profile::ghostty().over_ssh())
+            .size(20, 6)
+            .run(|| {
+                let global = GlobalArgs::default().resolve(|_| None).expect("defaults");
+                let setting = Setting {
+                    renderer: BenchRenderer::Synthetic,
+                    terminal: ("ghostty".to_owned(), None),
+                    process: None,
+                    max_fps: 60.0,
+                    duration: Duration::from_millis(500),
+                };
+                let runner = Runner {
+                    global: &global,
+                    setting: &setting,
+                };
+                let spec = Spec {
+                    workload: Workload::Motion,
+                    transport: Transport::SharedMemory,
+                    strategy: Strategy::Single,
+                };
+                let stats = stats(&runner.run(spec, (1, 1)).expect("the run finishes"));
+                assert!(stats.frames > 0, "{stats:?}");
+                assert_eq!(stats.lost, stats.frames, "{stats:?}");
+                assert!(stats.fps < f64::EPSILON, "{stats:?}");
+            })
+            .expect("the session starts");
+        let outcome = session.wait(Duration::from_secs(30)).expect("it ends");
+        assert!(
+            outcome.status.success(),
+            "{}",
+            String::from_utf8_lossy(&outcome.output)
+        );
+    }
 
     #[test]
     fn traces_of_runs_sit_beside_the_one_named() {

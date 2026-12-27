@@ -28,8 +28,12 @@ pub struct FrameRecord {
     pub scale: f64,
     /// Presentation strategy used for this frame.
     pub strategy: Strategy,
-    /// Round-trip latency from frame emission to fence acknowledgment, once received.
+    /// Round-trip latency from frame emission to fence acknowledgment, once received. Stays
+    /// `None` for rejected frames.
     pub rtt: Option<Duration>,
+    /// `true` if the terminal rejected any of the frame's graphics commands, so the frame may not
+    /// be on screen.
+    pub rejected: bool,
 }
 
 /// Ring buffer of recent [`FrameRecord`]s and lifetime counters for a surface.
@@ -48,7 +52,7 @@ pub struct Metrics {
 pub struct Summary {
     /// Number of frames sent within the window.
     pub frames: usize,
-    /// Average presented frames per second.
+    /// Average presented frames per second, excluding rejected frames.
     pub fps: f64,
     /// Mean engine encoding time per frame.
     pub encode_mean: Duration,
@@ -126,18 +130,29 @@ impl Metrics {
         }
     }
 
-    /// Records the round-trip latency for frame `seq`. Searches newest-first because fences are
-    /// usually acknowledged quickly.
+    // The terminal acknowledges the fences of rejected frames too, so skip those.
     pub(crate) fn answered(&mut self, seq: u64, rtt: Duration) {
+        if let Some(record) = self.record_mut(seq)
+            && !record.rejected
+        {
+            record.rtt = Some(rtt);
+        }
+    }
+
+    pub(crate) fn rejected(&mut self, seq: u64) {
+        if let Some(record) = self.record_mut(seq) {
+            record.rejected = true;
+        }
+    }
+
+    // Search newest-first because the terminal usually replies quickly.
+    fn record_mut(&mut self, seq: u64) -> Option<&mut FrameRecord> {
         let (newer, older) = self.records.split_at_mut(self.next);
-        if let Some(record) = newer
+        newer
             .iter_mut()
             .rev()
             .chain(older.iter_mut().rev())
             .find(|record| record.seq == seq)
-        {
-            record.rtt = Some(rtt);
-        }
     }
 
     /// Iterates over retained frame records from oldest to newest.
@@ -150,7 +165,7 @@ impl Metrics {
     #[must_use]
     pub fn summary(&self, now: Instant, window: Duration) -> Summary {
         let since = now.checked_sub(window).unwrap_or(now);
-        let mut frames = 0_usize;
+        let (mut frames, mut rejected) = (0_usize, 0_usize);
         let (mut encode, mut encode_max) = (Duration::ZERO, Duration::ZERO);
         let (mut payload, mut bytes, mut pixels) = (0_u64, 0_u64, 0_u64);
         let mut rtts = [Duration::ZERO; CAPACITY];
@@ -158,6 +173,7 @@ impl Metrics {
         let mut last = None;
         for record in self.records().filter(|record| record.sent_at >= since) {
             frames += 1;
+            rejected += usize::from(record.rejected);
             encode += record.encode;
             encode_max = encode_max.max(record.encode);
             payload += record.payload as u64;
@@ -175,7 +191,7 @@ impl Metrics {
         #[expect(clippy::cast_precision_loss, reason = "rates need no exact counts")]
         Summary {
             frames,
-            fps: frames as f64 / seconds,
+            fps: (frames - rejected) as f64 / seconds,
             encode_mean: if frames == 0 {
                 Duration::ZERO
             } else {
@@ -222,6 +238,7 @@ mod tests {
             scale: 1.0,
             strategy: Strategy::Single,
             rtt: None,
+            rejected: false,
         }
     }
 
@@ -248,6 +265,27 @@ mod tests {
         assert_eq!(summary.strategy, Some(Strategy::Single));
         assert_eq!((metrics.received(), metrics.sent()), (120, 120));
         assert_eq!(metrics.transport(), Transport::SharedMemory);
+    }
+
+    #[test]
+    fn rejected_frames_are_neither_answered_nor_presented() {
+        let start = Instant::now();
+        let mut metrics = Metrics::new(Transport::SharedMemory);
+        for seq in 1..=3 {
+            metrics.record(record(seq, start));
+        }
+        metrics.rejected(2);
+        for seq in 1..=3 {
+            metrics.answered(seq, Duration::from_millis(1));
+        }
+        let answered: Vec<bool> = metrics
+            .records()
+            .map(|record| record.rtt.is_some())
+            .collect();
+        assert_eq!(answered, [true, false, true]);
+        let summary = metrics.summary(start, Duration::from_secs(1));
+        assert_eq!(summary.frames, 3);
+        assert!((summary.fps - 2.0).abs() < 1e-9);
     }
 
     #[test]
