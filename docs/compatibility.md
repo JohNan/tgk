@@ -8,8 +8,8 @@ This page covers the terminals tested with tgk: what works in each, how well the
 |---|---|---|---|
 | [Ghostty](https://ghostty.org) | 1.4.0 | Full support | Excellent |
 | [kitty](https://sw.kovidgoyal.net/kitty/) | 0.51.1 | Full support | Excellent |
-| [iTerm2](https://iterm2.com) | 3.7.10 | Minor gaps: animated images | Excellent |
-| [Rex](https://www.superlogical.com/rex/) | 1.0.0, server 1.0.1 | Full support | Fair |
+| [iTerm2](https://iterm2.com) | 3.7.11 | Minor gaps: animated images | Excellent |
+| [Rex](https://www.superlogical.com/rex/) | 1.0.2, server 1.0.1 | Full support | Fair |
 | [cmux](https://cmux.com) | 0.65.2 (113) | Minor gaps: animated images | Excellent |
 | [Herdr](https://herdr.dev) | 0.1.21, herdr-core 0.1.23 | Minor gaps: animated images, picture placement | Excellent |
 
@@ -53,19 +53,19 @@ Everything works. Over shared memory, every `tg bench` workload holds 60 fps at 
 
 ## iTerm2
 
-Tested: iTerm2 3.7.10.
+Tested: iTerm2 3.7.11.
 
 Locally, live and full-screen views run at 60 fps and full resolution. Three things to note in iTerm2:
 
 - **Animated images:** iTerm2 doesn't support image animation commands, so animated images show only their first frame.
-- **SSH:** iTerm2 can't update part of a picture already on screen. Over SSH, tgk overlays small changes as separate pictures and sends a full replacement when much of the view changes. In a full-size window, expect about 25 fps during scrolling and full-view motion.
-- **Sizes in points:** iTerm2 reports cell size and mouse positions in points rather than pixels. tgk adjusts for both automatically, so you don't need to do anything. Its development builds report cell size in pixels ([issue 13267](https://gitlab.com/gnachman/iterm2/-/issues/13267)).
+- **SSH:** iTerm2 can't update part of a picture already on screen. Over SSH, tgk overlays small changes as separate pictures and sends a full replacement when much of the view changes. In a full-size window, expect 20 to 30 fps during scrolling and full-view motion.
+- **Points instead of pixels:** iTerm2 reports mouse positions in points rather than pixels, and versions before 3.7.11 report cell size in points too. tgk converts them automatically, so you don't need to do anything.
 
 iTerm2 3.7.9 and earlier draw pictures 5 points left of aligned text, with clicks off by the same amount. Update to 3.7.10 to fix this.
 
 ## Rex
 
-Tested: Rex 1.0.0 (2275) with Rex server 1.0.1.
+Tested: Rex 1.0.2 (2522) with Rex server 1.0.1.
 
 Every feature works, though heavy animation is limited by how Rex processes pictures. The Rex server (which runs your terminal sessions) reads each picture tgk sends over shared memory and compresses it before forwarding it to the Rex app. This costs the server about 3 ms per megabyte, so heavy animation (several megabytes per frame, 60 times a second) starts lagging. During full-window motion, tgk lowers resolution to hold about 50 fps. Lighter updates still run at 60 fps and full resolution.
 
