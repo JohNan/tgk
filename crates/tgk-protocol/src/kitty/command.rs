@@ -1,4 +1,4 @@
-//! Command builders and wire encoding for the Kitty graphics protocol.
+//! Command builders and wire encoding for the Terminal Graphics Protocol.
 
 use std::num::NonZeroU32;
 
@@ -967,7 +967,7 @@ impl Compose {
     }
 }
 
-/// Low-level writer for a Kitty graphics APC sequence (`ESC _ G key=value,...;payload ESC \`).
+/// Low-level writer for a graphics APC sequence (`ESC _ G key=value,...;payload ESC \`).
 struct Command<'o> {
     out: &'o mut Vec<u8>,
     framing: Framing,

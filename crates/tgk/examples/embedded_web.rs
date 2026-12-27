@@ -1,4 +1,4 @@
-//! Embeds a live web page using Kitty Unicode placeholder text (suitable for integrating into
+//! Embeds a live web page using Unicode placeholder text (suitable for integrating into
 //! a TUI layout). Press `Ctrl+Q` to quit:
 //!
 //! ```sh

@@ -170,5 +170,5 @@ Everything else in this guide works the same way: `Event::Redraw` paces renderin
 ## Troubleshooting
 
 - **"no GPU is available":** wgpu couldn't find a usable adapter. On Linux, install Vulkan drivers or Mesa (which includes the `llvmpipe` software renderer), or set `WGPU_BACKEND=gl` to try OpenGL ES instead.
-- **"terminal does not support the Kitty graphics protocol":** tgk requires a terminal that implements the Kitty graphics protocol. See [Terminal compatibility](compatibility.md).
+- **"this terminal lacks Terminal Graphics Protocol support":** tgk requires a terminal that implements the [Terminal Graphics Protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/). See [Terminal compatibility](compatibility.md).
 - **Text over the canvas cuts holes in the image inside tmux:** tmux displays graphics via Unicode placeholder cells, so writing to the text layer replaces those cells instead of layering text on top of the pixels.

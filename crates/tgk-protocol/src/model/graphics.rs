@@ -1,4 +1,4 @@
-//! Execution of Kitty graphics commands inside [`Model`].
+//! Execution of graphics commands inside [`Model`].
 
 use std::sync::Arc;
 

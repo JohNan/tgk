@@ -133,7 +133,7 @@ fn a_terminal_without_graphics_is_a_missing_capability() {
     let (outcome, output) = tg(Profile::no_graphics(), &["bench"]);
     assert_eq!(outcome.status.code(), Some(3), "{output:?}");
     assert!(
-        output.contains("Error: terminal does not support the Kitty graphics protocol"),
+        output.contains("Error: this terminal lacks Terminal Graphics Protocol support"),
         "{output:?}"
     );
 }

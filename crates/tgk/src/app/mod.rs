@@ -181,7 +181,7 @@ pub enum Exit {
 pub enum AppError {
     /// Failed to open or initialize the terminal.
     Terminal(OpenError),
-    /// The terminal does not support the Kitty graphics protocol.
+    /// The terminal lacks Terminal Graphics Protocol support.
     NoGraphics,
     /// Running inside `tmux` with `allow-passthrough` disabled.
     NoPassthrough,
@@ -234,7 +234,7 @@ impl fmt::Display for AppError {
         match self {
             Self::Terminal(error) => error.fmt(f),
             Self::NoGraphics => f.write_str(
-                "terminal does not support the Kitty graphics protocol (run `tg doctor` to diagnose)",
+                "this terminal lacks Terminal Graphics Protocol support (run `tg doctor` to diagnose)",
             ),
             Self::NoPassthrough => write!(
                 f,
@@ -386,11 +386,11 @@ pub struct App {
     copying: Option<(SurfaceId, Instant)>,
     /// Escape-sequence framing (`Direct` or `Tmux` passthrough).
     framing: Framing,
-    /// Policy controlling which surfaces render via Kitty Unicode placeholders.
+    /// Policy controlling which surfaces render via Unicode placeholders.
     placeholders: Placeholders,
 }
 
-/// Controls which surfaces are displayed via Kitty Unicode placeholder text.
+/// Controls which surfaces are displayed via Unicode placeholder text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Placeholders {
     /// Direct graphics placements everywhere.
@@ -1165,7 +1165,7 @@ impl App {
         self.chrome.set_beneath(beneath);
     }
 
-    /// Returns the Kitty Unicode placeholder text (rows separated by `\r\n`) for a
+    /// Returns the Unicode placeholder text (rows separated by `\r\n`) for a
     /// [`DisplayMode::Embedded`] surface, or `None` for other display modes.
     ///
     /// Print this text into your TUI layout to display the embedded surface.
@@ -2695,7 +2695,7 @@ enum CursorQuery {
     Abandoned,
 }
 
-/// Writes Kitty Unicode placeholder cells for all cells not covered by `covered`.
+/// Writes Unicode placeholder cells for all cells not covered by `covered`.
 ///
 /// Because column diacritics only address the first 297 columns, any uncovered run starting past
 /// column 296 cannot encode its starting column and is skipped.

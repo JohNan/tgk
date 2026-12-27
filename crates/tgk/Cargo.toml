@@ -1,6 +1,6 @@
 [package]
 name = "tgk"
-description = "Terminal Graphics Kit — rich, interactive graphics for Kitty-compatible terminals"
+description = "Terminal Graphics Kit: rich, interactive graphics in the terminal"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

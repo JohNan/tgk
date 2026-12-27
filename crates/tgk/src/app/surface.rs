@@ -62,7 +62,7 @@ pub struct SurfaceOptions {
     /// Whether the surface displays changing content (animation or interaction) rather than a
     /// static image. Dynamic resolution applies to live surfaces by default (`true`).
     pub live: bool,
-    /// Kitty z-index stacking order (negative values render underneath terminal text).
+    /// Z-index stacking order (negative values render underneath terminal text).
     ///
     /// Defaults to `None`, which uses `0` normally or places fullscreen surfaces beneath cell
     /// backgrounds so chrome dialogs and menus render cleanly on top.
@@ -94,7 +94,7 @@ impl SurfaceOptions {
         }
     }
 
-    /// Sets an explicit Kitty graphics `z_index` stacking order.
+    /// Sets an explicit `z_index` stacking order.
     #[must_use]
     pub fn z_index(mut self, z_index: i32) -> Self {
         self.z_index = Some(z_index);
@@ -213,7 +213,7 @@ pub(crate) fn cells(mode: DisplayMode, grid: GridSize, anchor: u16, top: u16) ->
                 ),
             )
         }
-        // Embedded surfaces live in text flow; cap rows to the Kitty diacritic limit (297).
+        // Embedded surfaces live in text flow; cap rows to the placeholder diacritic limit (297).
         DisplayMode::Embedded { cols, rows } => CellRect::new(
             CellPos::new(0, 0),
             GridSize::new(cols, rows.min(placeholder::MAX_DIACRITIC_VALUE + 1)),

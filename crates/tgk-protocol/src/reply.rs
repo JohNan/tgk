@@ -38,7 +38,7 @@ const MAX_TEXT: usize = 256;
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Reply {
-    /// Reply to a Kitty graphics command that carried an image id or number.
+    /// Reply to a graphics command that carried an image id or number.
     Graphics(GraphicsReply),
     /// Primary device attributes (`DA1`), used both for feature flags and as an ordered query fence.
     DeviceAttributes(DeviceAttributes),
@@ -201,7 +201,7 @@ fn parse_dcs(dcs: &Dcs<'_>) -> Option<Reply> {
     }
 }
 
-/// Reply to a Kitty graphics command (`APC G keys ; message ST`).
+/// Reply to a graphics command (`APC G keys ; message ST`).
 ///
 /// Terminals reply only when the command carried an image id or number and `q` permits it.
 /// The message is either `OK` or `CODE:description` (for example `ENOENT:No image found`).
@@ -222,7 +222,7 @@ pub struct GraphicsReply {
 }
 
 impl GraphicsReply {
-    /// Parses a Kitty graphics APC payload (`G<keys>;<message>`).
+    /// Parses a graphics APC payload (`G<keys>;<message>`).
     #[must_use]
     pub fn parse(body: &[u8]) -> Option<Self> {
         let body = body.strip_prefix(b"G")?;
@@ -306,7 +306,7 @@ impl FeatureReply {
     }
 }
 
-/// Error reported by a terminal in response to a Kitty graphics command (e.g. `ENOENT:image not found`).
+/// Error reported by a terminal in response to a graphics command (e.g. `ENOENT:image not found`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GraphicsError {
     /// Uppercase error code (such as `ENOENT` or `EINVAL`), or empty if none was present.

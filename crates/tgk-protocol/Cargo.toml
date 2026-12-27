@@ -1,6 +1,6 @@
 [package]
 name = "tgk-protocol"
-description = "Kitty graphics protocol builders, reply parsers, Unicode placeholders, and a reference terminal model"
+description = "Terminal Graphics Protocol builders, reply parsers, Unicode placeholders, and a reference terminal model"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

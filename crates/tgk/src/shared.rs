@@ -1,7 +1,7 @@
 //! Publishing frames in POSIX shared memory for another terminal-owning process.
 //!
 //! When a background renderer (such as `tg serve`) renders on behalf of another application
-//! that owns the terminal, it does not emit Kitty graphics commands directly. Instead, it
+//! that owns the terminal, it does not emit graphics commands directly. Instead, it
 //! writes each frame into a fresh POSIX shared-memory object with an unguessable name from
 //! [`SharedNames`] and passes that name to the host process; the terminal then opens, reads,
 //! and unlinks the object. If a frame is rejected or never handed off, clean it up with

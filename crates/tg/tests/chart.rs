@@ -31,7 +31,7 @@ fn still(args: &[&str]) -> String {
     output
 }
 
-/// Returns the header of the first Kitty image transmit command in `output`.
+/// Returns the header of the first image transmit command in `output`.
 fn image_command(output: &str) -> &str {
     let start = output.find("\x1b_Ga=T").expect("an image command");
     let command = &output[start..];

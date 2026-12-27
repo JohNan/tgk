@@ -1,10 +1,10 @@
 //! Terminal Graphics Kit (`tgk`): interactive, full-motion graphics in the terminal.
 //!
-//! `tgk` renders rich content — web pages, charts, images, or your own pixel buffers — and
-//! streams it into terminals supporting the Kitty graphics protocol, complete with keyboard
-//! and mouse interaction. This crate provides the presentation engine, surface and display-mode
-//! management, the application event loop, and text-cell UI chrome, while re-exporting the
-//! supporting crates beneath it.
+//! `tgk` renders rich content (web pages, charts, images, or your own pixel buffers) and streams
+//! it into terminals supporting the Terminal Graphics Protocol, complete with keyboard and mouse
+//! interaction. This crate provides the presentation engine, surface and display-mode management,
+//! the application event loop, and text-cell UI chrome, while re-exporting the supporting crates
+//! beneath it.
 //!
 //! # Quick start
 //!
@@ -101,8 +101,8 @@ pub use tgk_core::{
 /// Ladybird web renderer and image decoder (re-exported `tgk-ladybird`, enabled by the `ladybird` feature).
 #[cfg(feature = "ladybird")]
 pub use tgk_ladybird as ladybird;
-/// Kitty graphics protocol commands, replies, Unicode placeholders, and escape-sequence tokenizer
-/// (re-exported `tgk-protocol`).
+/// Terminal Graphics Protocol commands, replies, Unicode placeholders, and escape-sequence
+/// tokenizer (re-exported `tgk-protocol`).
 pub use tgk_protocol as protocol;
 pub use tgk_protocol::sequence::TextAttributes;
 /// Terminal session management, raw mode, input parsing, capability probing, and buffered output

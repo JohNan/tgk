@@ -1,4 +1,4 @@
-//! Per-surface presentation engine: converts rendered frames into Kitty graphics commands.
+//! Per-surface presentation engine: converts rendered frames into graphics commands.
 //!
 //! Incoming frames enter via [`Presenter::submit`], which records their damage and replaces any
 //! unsent pending frame. [`Presenter::present`] refines damage against the shadow buffer, picks
@@ -318,7 +318,7 @@ struct Placing {
     quiet: Quiet,
 }
 
-/// Strategy used to arrange a surface's pixels in Kitty graphics images.
+/// Strategy for laying out a surface's pixels as terminal images.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Strategy {

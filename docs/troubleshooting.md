@@ -4,9 +4,9 @@ Start by running `tg doctor`. It checks your terminal's graphics capabilities, v
 
 ## Nothing is displayed
 
-### "terminal does not support the Kitty graphics protocol" (exit code 3)
+### "this terminal lacks Terminal Graphics Protocol support" (exit code 3)
 
-tgk requires a terminal that implements the [Kitty graphics protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/). The following terminals are tested and supported:
+tgk requires a terminal that implements the [Terminal Graphics Protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/). The following terminals are tested and supported:
 
 - [Ghostty](https://ghostty.org)
 - [kitty](https://sw.kovidgoyal.net/kitty/)
@@ -17,7 +17,7 @@ tgk requires a terminal that implements the [Kitty graphics protocol](https://sw
 
 Check the `Graphics` line in `tg doctor` to see what your terminal reported.
 
-If you're connected over SSH, it's your **local** terminal that needs Kitty graphics support. Note that GNU Screen does not forward graphics escape sequences.
+If you're connected over SSH, it's your **local** terminal that needs to support the protocol. Note that GNU Screen does not forward graphics escape sequences.
 
 ### "tmux is blocking graphics passthrough" (exit code 3)
 

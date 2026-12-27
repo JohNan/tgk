@@ -17,7 +17,7 @@ pub struct Profile {
     pub version: Option<&'static str>,
     /// `DA1` parameters between `CSI` and `c` (e.g., `"?62;22;52"`).
     pub device_attributes: &'static str,
-    /// Kitty graphics protocol settings, or `None` if unsupported.
+    /// Terminal Graphics Protocol settings, or `None` if unsupported.
     pub graphics: Option<GraphicsProfile>,
     /// DEC private modes reported as recognized in `DECRQM` replies.
     pub modes: &'static [DecMode],
@@ -44,7 +44,7 @@ pub struct Profile {
     pub environment: Vec<(&'static str, &'static str)>,
 }
 
-/// Kitty graphics protocol configuration for a [`Profile`].
+/// Terminal Graphics Protocol configuration for a [`Profile`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct GraphicsProfile {
@@ -123,7 +123,7 @@ impl GraphicsProfile {
     }
 }
 
-/// Formatting style for Kitty graphics protocol error replies.
+/// Formatting style for Terminal Graphics Protocol error replies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ErrorStyle {
     /// Ghostty style (`EINVAL: message`, with a space after the colon).
@@ -300,7 +300,7 @@ impl Profile {
         }
     }
 
-    /// Basic terminal with no Kitty graphics or keyboard protocol (like a minimal xterm).
+    /// Basic terminal without graphics or the Kitty keyboard protocol (like a minimal xterm).
     #[must_use]
     pub fn no_graphics() -> Self {
         Self {

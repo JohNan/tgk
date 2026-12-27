@@ -1,4 +1,4 @@
-//! Parser for Kitty graphics command control data (`key=value,...`).
+//! Parser for graphics command control data (`key=value,...`).
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -26,7 +26,7 @@ fn kind(key: u8) -> Option<Kind> {
 
 const MAX_DIGITS: usize = 10;
 
-/// Parsed control keys and values for a single Kitty graphics command.
+/// Parsed control keys and values for a single graphics command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Command {
     values: [Option<i64>; 52],

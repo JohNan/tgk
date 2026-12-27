@@ -44,11 +44,11 @@ impl fmt::Display for DynamicResolution {
 #[non_exhaustive]
 pub enum ColorCorrection {
     /// Automatically converts sRGB pixels to Display P3 when running locally inside Ghostty on
-    /// macOS (where Ghostty interprets Kitty graphics as Display P3 while converting cell colors
+    /// macOS (where Ghostty interprets images as Display P3 while converting cell colors
     /// from sRGB). Disabled for all other terminals, including Herdr and remote sessions.
     #[default]
     Auto,
-    /// Sends sRGB pixels unmodified, per the Kitty graphics specification.
+    /// Sends sRGB pixels unmodified, per the Terminal Graphics Protocol specification.
     Off,
     /// Always converts sRGB pixels to Display P3.
     DisplayP3,

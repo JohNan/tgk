@@ -155,7 +155,7 @@ fn probes_a_terminal_without_graphics() {
     assert!(outcome.status.success(), "{output}");
     for line in [
         "Terminal          unknown (no XTVERSION reply)\n",
-        "Graphics          Kitty graphics protocol not supported\n",
+        "Graphics          Terminal Graphics Protocol not supported\n",
         "Keyboard          legacy encoding only\n",
         "Session           TERM=xterm-256color, remote or sandboxed",
     ] {

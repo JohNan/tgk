@@ -13,12 +13,12 @@
 //! Shared-memory objects and files are supplied by [`Media`]. The default [`InMemory`] backend
 //! keeps everything in memory so tests never touch the OS filesystem or shared memory.
 //!
-//! The model follows the Kitty graphics spec (and kitty's implementation where the spec is
-//! silent): uploads across all media, image numbers, direct and virtual placements with Unicode
-//! placeholders, animation frames and edits (`a=f`), frame-to-frame copies (`a=c`), deletions,
-//! cursor advancement, `CSI 2 J`, and alternate-screen cleanup. Features outside its scope
-//! (animation playback, relative placements, storage quotas, scroll regions, wide characters, and
-//! text glyph rendering) are flagged as [`Rule::Unsupported`] when invoked.
+//! The model follows the Terminal Graphics Protocol spec (and kitty's implementation where the
+//! spec is silent): uploads across all media, image numbers, direct and virtual placements with
+//! Unicode placeholders, animation frames and edits (`a=f`), frame-to-frame copies (`a=c`),
+//! deletions, cursor advancement, `CSI 2 J`, and alternate-screen cleanup. Features outside its
+//! scope (animation playback, relative placements, storage quotas, scroll regions, wide characters,
+//! and text glyph rendering) are flagged as [`Rule::Unsupported`] when invoked.
 //!
 //! ```
 //! use tgk_protocol::kitty::{ImageId, Medium, Pixels, Placement, PlacementId, Transmit};

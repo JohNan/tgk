@@ -23,7 +23,7 @@ const MATRIX: [[u32; 3]; 3] = [[13475, 2909, 0], [544, 15840, 0], [280, 1186, 14
 
 /// Fixed-point sRGB to Display P3 converter.
 ///
-/// Used when a terminal interprets Kitty graphics pixels as Display P3 so sRGB colors render
+/// Used when a terminal interprets image pixels as Display P3 so sRGB colors render
 /// accurately instead of oversaturated. Both color spaces share the sRGB transfer function and
 /// D65 white point, differing only in primaries.
 ///

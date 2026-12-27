@@ -13,7 +13,7 @@ use tgk_core::{CellSize, GridSize, PixelSize};
 
 pub(crate) const SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n'];
 
-/// Maximum image dimension accepted by Kitty graphics terminals.
+/// Maximum image dimension accepted by terminals.
 const MAX_SIDE: u32 = 10_000;
 
 /// Metadata for a validated PNG file on disk.
@@ -203,9 +203,9 @@ pub enum Fit {
 /// Placement cell dimensions computed by [`fit`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Cells {
-    /// Explicit Kitty placement width (`c=`), or `None` to let the terminal preserve aspect ratio.
+    /// Explicit placement width (`c=`), or `None` to let the terminal preserve aspect ratio.
     pub cols: Option<u16>,
-    /// Explicit Kitty placement height (`r=`), or `None` to let the terminal preserve aspect ratio.
+    /// Explicit placement height (`r=`), or `None` to let the terminal preserve aspect ratio.
     pub rows: Option<u16>,
     /// Total terminal grid cells occupied by the image.
     ///
@@ -214,7 +214,7 @@ pub struct Cells {
     pub span: GridSize,
 }
 
-/// Computes the Kitty placement dimensions and grid span for displaying an `image` in `area`.
+/// Computes the placement dimensions and grid span for displaying an `image` in `area`.
 ///
 /// At most one of `cols` or `rows` is set so the terminal preserves the exact aspect ratio.
 #[must_use]

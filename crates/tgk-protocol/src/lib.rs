@@ -1,8 +1,8 @@
 //! Escape sequences and protocol codecs for terminal graphics.
 //!
-//! `tgk-protocol` handles all the bytes `tgk` exchanges with a terminal: typed builders for Kitty
-//! graphics commands, Unicode placeholders, and other control sequences, parsers for terminal
-//! replies, and an optional in-memory terminal model for testing.
+//! `tgk-protocol` handles all the bytes `tgk` exchanges with a terminal: typed builders for
+//! Terminal Graphics Protocol commands, Unicode placeholders, and other control sequences, parsers
+//! for terminal replies, and an optional in-memory terminal model for testing.
 //!
 //! This crate performs no I/O and has zero runtime dependencies.
 

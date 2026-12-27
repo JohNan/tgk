@@ -1,6 +1,6 @@
 //! Pixel transport staging (shared memory, temporary files, and inline base64/zlib).
 //!
-//! [`Stager`] prepares pixel payloads for individual Kitty graphics commands: it writes into a
+//! [`Stager`] prepares pixel payloads for individual graphics commands: it writes into a
 //! fresh shared-memory object, a private temporary file, or an inline buffer (with optional
 //! parallel zlib compression) and returns a [`Staged`] handle. Shared-memory and temp-file
 //! objects use sequential names under a per-stager prefix so [`Stager::release`] can sweep up
@@ -466,7 +466,7 @@ impl Stager {
 
     fn temp_file_path(&mut self, sequence: u64) -> io::Result<()> {
         if self.directory.is_none() {
-            // Kitty protocol requires temporary file paths to contain `tty-graphics-protocol`.
+            // The protocol requires temporary file paths to contain `tty-graphics-protocol`.
             let name = format!("tgk-{}-{TEMPORARY_FILE_MARKER}", &self.prefix.as_str()[4..]);
             let directory = std::env::temp_dir().join(name);
             self.store.create_directory(&directory)?;

@@ -1,4 +1,4 @@
-//! Kitty graphics image ID allocation.
+//! Image ID allocation.
 //!
 //! `tgk` assigns explicit image IDs (`i=`) and avoids image numbers (`I=`), which accumulate in
 //! Ghostty. IDs are allocated sequentially from a randomized base with a non-zero high byte:
@@ -13,7 +13,7 @@ use std::time::Instant;
 
 use tgk_protocol::kitty::ImageId;
 
-/// Range of Kitty image IDs allocated by `tgk` (all IDs with a non-zero high byte).
+/// Range of image IDs allocated by `tgk` (all IDs with a non-zero high byte).
 ///
 /// Deleting this range cleans up all `tgk` images without disturbing most other terminal apps.
 pub const TGK_IDS: RangeInclusive<u32> = 0x0100_0000..=u32::MAX;
@@ -28,7 +28,7 @@ const fn image_id(id: u32) -> ImageId {
     }
 }
 
-/// Allocates sequential Kitty image IDs within [`TGK_IDS`] from a randomized starting point.
+/// Allocates sequential image IDs within [`TGK_IDS`] from a randomized starting point.
 #[derive(Debug, Clone)]
 pub(crate) struct IdAllocator {
     next: u32,

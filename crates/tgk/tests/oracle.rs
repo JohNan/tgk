@@ -106,7 +106,7 @@ struct Held {
     rgba: Vec<u8>,
 }
 
-/// Extracts Kitty graphics reply payloads (`G...`) from raw terminal output.
+/// Extracts graphics reply payloads (`G...`) from raw terminal output.
 fn graphics_replies(bytes: &[u8]) -> Vec<String> {
     let text = String::from_utf8_lossy(bytes);
     text.split("\x1b_")

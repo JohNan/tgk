@@ -90,7 +90,7 @@ pub enum Token<'a> {
     Osc(Osc<'a>),
     /// A DCS string sequence (`ESC P`, header, body, `ST`).
     Dcs(Dcs<'a>),
-    /// An APC string sequence (`ESC _`, body, `ST`). Kitty graphics sequences begin with `G`.
+    /// An APC string sequence (`ESC _`, body, `ST`). Graphics sequences begin with `G`.
     Apc(&'a [u8]),
 }
 

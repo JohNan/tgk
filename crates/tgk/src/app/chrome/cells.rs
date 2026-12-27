@@ -602,7 +602,7 @@ fn is_regional(ch: char) -> bool {
     matches!(ch, '\u{1f1e6}'..='\u{1f1ff}')
 }
 
-/// Kitty Unicode placeholder regions underlying the chrome layer.
+/// Unicode placeholder regions underlying the chrome layer.
 ///
 /// When the chrome clears cells that overlap a placeholder surface, those cells must be restored
 /// with placeholder characters rather than spaces.
@@ -721,7 +721,7 @@ fn placeholders_at(
         .find(|(rect, _)| rect.contains(CellPos::new(col, row)))
 }
 
-/// Restores Kitty Unicode placeholder cells from `(col, row)` until the next chrome cell or the
+/// Restores Unicode placeholder cells from `(col, row)` until the next chrome cell or the
 /// end of the surface, returning the column after the restored run.
 ///
 /// Placeholder cells without explicit column diacritics inherit their column from the cell to

@@ -28,7 +28,7 @@ tgk is tested and supported on:
 - [cmux](https://cmux.com)
 - [Herdr](https://herdr.dev)
 
-tgk also works over SSH, inside tmux, and in any terminal that supports the [Terminal Graphics Protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/). See [terminal compatibility notes](docs/compatibility.md).
+tgk also works over SSH, inside tmux, and in any terminal that supports the [Terminal Graphics Protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/) (also known as the Kitty graphics protocol). See [terminal compatibility notes](docs/compatibility.md).
 
 ## Installing `tg`
 
@@ -129,7 +129,7 @@ Run `tg --help` or `tg <command> --help` for the full list of options.
 Want to render your own visualizations, dashboards, or interactive web UIs inside a terminal app? The tgk Rust crate handles the heavy lifting for you:
 
 - Terminal ownership, capability probing, raw mode, and guaranteed cleanup on exit
-- Kitty graphics encoding, shared-memory / file / inline transports, and adaptive frame pacing
+- Terminal Graphics Protocol encoding, shared-memory / file / inline transports, and adaptive frame pacing
 - Full keyboard, mouse, paste, and focus routing
 - A text layer for drawing crisp terminal text over graphics, synced with each frame
 - Pluggable renderers: render web content with `tgk::ladybird`, draw on the GPU with `tgk-wgpu`, push your own RGBA pixels, or implement `Renderer` directly

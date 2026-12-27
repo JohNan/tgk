@@ -195,7 +195,7 @@ fn control(architecture: &str, depends: &[&str], size: u64) -> String {
          Homepage: {HOMEPAGE}\n\
          Description: Render images, web pages, and charts in the terminal\n \
          tg renders images, web pages, and charts in terminals supporting the\n \
-         Kitty graphics protocol, and includes a full-screen browser. Web\n \
+         Terminal Graphics Protocol, and includes a full-screen browser. Web\n \
          rendering is powered by the bundled Ladybird runtime.\n",
         env!("CARGO_PKG_VERSION"),
         depends.join(", "),

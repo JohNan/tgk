@@ -39,7 +39,7 @@ pub struct Capabilities {
     pub version: Option<TerminalVersion>,
     /// Primary device attributes (`DA1`). `None` indicates the terminal timed out before answering.
     pub device_attributes: Option<DeviceAttributes>,
-    /// Kitty graphics protocol support and working pixel transports.
+    /// Terminal Graphics Protocol support and working pixel transports.
     pub graphics: Graphics,
     /// Results of `DECRQM` queries for each mode in [`PROBED_MODES`]; `None` means no reply.
     pub modes: Vec<(DecMode, Option<ModeState>)>,
@@ -100,11 +100,11 @@ impl Tmux {
     pub const PASSTHROUGH_ON: &str = "tmux set -g allow-passthrough on";
 }
 
-/// Kitty graphics protocol support broken down by transport medium.
+/// Terminal Graphics Protocol support broken down by transport medium.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Graphics {
-    /// Inline base64 payload transport (`t=d`). Any reply confirms Kitty graphics support.
+    /// Inline base64 payload transport (`t=d`). Any reply confirms graphics support.
     pub inline: Transport,
     /// POSIX shared-memory transport (`t=s`).
     pub shared_memory: Transport,
@@ -114,7 +114,7 @@ pub struct Graphics {
     pub file: Transport,
     /// Supported ways to update images already stored in the terminal.
     pub updates: ImageUpdates,
-    /// Actions and keys reported by Kitty graphics feature queries (`a=q,e=…`; kitty 0.50+ and
+    /// Actions and keys reported by graphics feature queries (`a=q,e=…`; kitty 0.50+ and
     /// iTerm2 3.7.10+). Empty if the terminal does not answer feature queries.
     pub features: Vec<FeatureReply>,
 }
@@ -160,7 +160,7 @@ impl ImageUpdates {
 }
 
 impl Graphics {
-    /// Returns `true` if the terminal responded to the Kitty graphics probe.
+    /// Returns `true` if the terminal responded to the graphics probe.
     #[must_use]
     pub fn is_supported(&self) -> bool {
         !matches!(self.inline, Transport::NoReply | Transport::Unknown)
@@ -185,7 +185,7 @@ impl Graphics {
     }
 }
 
-/// Outcome of probing a single Kitty graphics pixel transport.
+/// Outcome of probing a single pixel transport.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Transport {
@@ -401,7 +401,7 @@ impl Capabilities {
     /// Returns `true` if the cell size should come from the window size instead of `CSI 16 t`.
     ///
     /// iTerm2 3.7 reports `CSI 16 t` in points, which on a Retina display are half the device
-    /// pixels its Kitty graphics use per cell. Its window size is already in device pixels.
+    /// pixels its images use per cell. Its window size is already in device pixels.
     #[must_use]
     pub fn cells_from_window(&self) -> bool {
         self.names("iterm2")
@@ -962,14 +962,14 @@ impl Capabilities {
         if !graphics.is_supported() {
             report.line(
                 "Graphics",
-                [(Tone::Bad, "Kitty graphics protocol not supported")],
+                [(Tone::Bad, "Terminal Graphics Protocol not supported")],
             );
             return;
         }
         let through = if self.tmux.is_some() {
-            "Kitty graphics protocol (via tmux)"
+            "Terminal Graphics Protocol (via tmux)"
         } else {
-            "Kitty graphics protocol"
+            "Terminal Graphics Protocol"
         };
         report.plain_line("Graphics", through);
         for (name, transport) in graphics.transports() {
@@ -1322,7 +1322,7 @@ mod tests {
             report.starts_with(
                 "Terminal          unknown (no XTVERSION reply)\n                  terminal did not \
                  respond in time — the rest of this report may be incomplete\nGraphics          \
-                 Kitty graphics protocol not supported\nModes             pixel mouse (1016) ?,"
+                 Terminal Graphics Protocol not supported\nModes             pixel mouse (1016) ?,"
             ),
             "{report}"
         );
@@ -1401,7 +1401,7 @@ mod tests {
             toned(&capabilities.report()),
             "\
 [label:Terminal]          ghostty 1.4.0
-[label:Graphics]          Kitty graphics protocol
+[label:Graphics]          Terminal Graphics Protocol
   [label:shared memory]   [good:works]
   [label:temporary file]  [good:works]
   [label:file]            [good:works]
@@ -1447,7 +1447,7 @@ mod tests {
         let report = toned(&capabilities.report());
         assert!(
             report.contains(
-                "\n[label:Graphics]          [bad:Kitty graphics protocol not supported]\n"
+                "\n[label:Graphics]          [bad:Terminal Graphics Protocol not supported]\n"
             ),
             "{report}"
         );

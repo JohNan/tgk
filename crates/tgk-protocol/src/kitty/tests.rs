@@ -1,4 +1,4 @@
-//! Golden tests for Kitty graphics command builders and chunking invariants.
+//! Golden tests for graphics command builders and chunking invariants.
 
 use std::fmt::Write as _;
 use std::num::NonZeroU32;
@@ -157,7 +157,7 @@ fn transmit_and_display_with_every_placement_key() {
 
 #[test]
 fn queries() {
-    // Standard capability probe query from the Kitty graphics spec.
+    // Standard capability probe query from the Terminal Graphics Protocol spec.
     assert_eq!(
         golden(|out| Query::new(id(31), Pixels::rgb(1, 1, Medium::Inline(BLACK_RGB))).encode(out)),
         "⎋_Ga=q,i=31,f=24,s=1,v=1;AAAA⎋\\"
@@ -321,7 +321,7 @@ fn compose() {
         golden(|out| Compose::new(id(1), nz(7), nz(9)).encode(out)),
         "⎋_Ga=c,i=1,r=7,c=9⎋\\"
     );
-    // Example from the Kitty graphics spec.
+    // Example from the Terminal Graphics Protocol spec.
     assert_eq!(
         golden(|out| Compose::new(id(1), nz(7), nz(9))
             .size(23, 27)
@@ -440,7 +440,7 @@ fn random_chunked_transmissions_keep_the_invariants() {
     }
 }
 
-/// Extracts all Kitty graphics commands from `bytes` as `(keys, payload)` pairs.
+/// Extracts all graphics commands from `bytes` as `(keys, payload)` pairs.
 fn graphics_commands(bytes: &[u8]) -> Vec<(String, String)> {
     let mut commands = Vec::new();
     Parser::new().advance(bytes, |token| {

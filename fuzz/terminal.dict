@@ -1,5 +1,5 @@
 # Fragments of terminal escape sequences, for libFuzzer's -dict: introducers, terminators,
-# reply and report shapes, Kitty graphics keys, and the Unicode placeholder with diacritics.
+# reply and report shapes, graphics command keys, and the Unicode placeholder with diacritics.
 "\x1b["
 "\x1b]"
 "\x1bP"

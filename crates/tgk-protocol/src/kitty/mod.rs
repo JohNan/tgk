@@ -1,4 +1,8 @@
-//! Typed builders and encoders for the Kitty graphics protocol.
+//! Typed builders and encoders for the [Terminal Graphics Protocol].
+//!
+//! The module is named after the kitty terminal, which introduced the protocol.
+//!
+//! [Terminal Graphics Protocol]: https://sw.kovidgoyal.net/kitty/graphics-protocol/
 //!
 //! Commands combine an [`ImageId`], pixel data and transport ([`Pixels`] / [`Medium`]), an
 //! optional [`Placement`], and an action:

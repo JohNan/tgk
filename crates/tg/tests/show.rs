@@ -19,7 +19,7 @@ fn tg(profile: Profile, args: &[&str]) -> (Outcome, String) {
     (outcome, output)
 }
 
-/// Slices `output` starting at the first Kitty image transmit command (skipping the probe).
+/// Slices `output` starting at the first image transmit command (skipping the probe).
 fn from_image(output: &str) -> &str {
     let start = output.find("\x1b_Ga=T").expect("an image command");
     &output[start..]
@@ -47,7 +47,7 @@ impl Png {
         self.0.to_str().expect("a UTF-8 path")
     }
 
-    /// Canonical file path base64-encoded for the Kitty file transport.
+    /// Canonical file path base64-encoded for the file transport.
     fn encoded(&self) -> String {
         let canonical = self.0.canonicalize().expect("canonical");
         let mut encoded = Vec::new();
@@ -144,7 +144,7 @@ fn a_terminal_without_graphics_is_a_missing_capability() {
     let (outcome, output) = tg(Profile::no_graphics(), &["show", png.arg()]);
     assert_eq!(outcome.status.code(), Some(3), "{output:?}");
     assert!(
-        output.contains("Error: terminal does not support the Kitty graphics protocol"),
+        output.contains("Error: this terminal lacks Terminal Graphics Protocol support"),
         "{output:?}"
     );
 }

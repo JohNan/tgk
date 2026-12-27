@@ -36,7 +36,7 @@ use crate::kitty::{ImageId, PlacementId};
 /// Unicode placeholder character (`U+10EEEE`).
 pub const PLACEHOLDER: char = '\u{10EEEE}';
 
-/// Highest index representable by the Kitty placeholder diacritic table (297 entries, `0..=296`).
+/// Highest index representable by the placeholder diacritic table (297 entries, `0..=296`).
 pub const MAX_DIACRITIC_VALUE: u16 = 296;
 
 /// Returns the combining diacritic encoding `value`, or `None` if it exceeds [`MAX_DIACRITIC_VALUE`].

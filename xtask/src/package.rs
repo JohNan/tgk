@@ -249,8 +249,8 @@ fn readme(platform: Platform, runtime: &str, sources: &str) -> String {
     let mut paragraphs = vec![
         format!("tgk {} ({name})", env!("CARGO_PKG_VERSION")),
         format!(
-            "tg renders images, web pages, and charts in terminals that support the Kitty \
-             graphics protocol, and includes a full-screen terminal browser: {HOMEPAGE}"
+            "tg renders images, web pages, and charts in terminals that support the \
+             Terminal Graphics Protocol, and includes a full-screen terminal browser: {HOMEPAGE}"
         ),
         format!(
             "bin/tg is the tg executable. {BUNDLED} contains the bundled Ladybird runtime \

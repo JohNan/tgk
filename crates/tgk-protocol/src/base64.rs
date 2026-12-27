@@ -1,4 +1,4 @@
-//! Standard padded base64 encoding and decoding (RFC 4648 §4) for Kitty graphics payloads.
+//! Standard padded base64 encoding and decoding (RFC 4648 §4) for graphics payloads.
 //!
 //! The encoder appends directly to a caller-owned buffer and is optimized for large chunked pixel
 //! payloads. The decoder is strict and accepts only canonical padded base64.

@@ -94,7 +94,7 @@ fn reports_ghostty() {
 tg {version}
 
 Terminal          ghostty 1.4.0
-Graphics          Kitty graphics protocol
+Graphics          Terminal Graphics Protocol
   shared memory   works
   temporary file  works
   file            works
@@ -232,7 +232,7 @@ fn reports_a_terminal_without_graphics() {
     let report = tg(Profile::no_graphics(), &["doctor"]);
     for line in [
         "Terminal          unknown (no XTVERSION reply)\n",
-        "Graphics          Kitty graphics protocol not supported\n",
+        "Graphics          Terminal Graphics Protocol not supported\n",
         "Keyboard          legacy encoding only\n",
         "Size              80×24 cells, cell size unknown\n",
         "Pixel ratio       1 (cell size unknown)\n",
@@ -277,7 +277,7 @@ fn reports_the_terminal_outside_tmux() {
     };
     for line in [
         "Terminal          tmux 3.8, in ghostty 1.4.0\n",
-        "Graphics          Kitty graphics protocol (via tmux)\n",
+        "Graphics          Terminal Graphics Protocol (via tmux)\n",
         "  shared memory   works\n",
         "Session           TERM=tmux-256color, TERM_PROGRAM=tmux 3.8, tmux, local\n",
         correction,

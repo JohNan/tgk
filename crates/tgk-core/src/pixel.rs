@@ -8,9 +8,9 @@ use std::fmt;
 pub enum PixelFormat {
     /// Blue, green, red, alpha (native output of Ladybird's compositor).
     Bgra8,
-    /// Red, green, blue, alpha (Kitty graphics protocol `f=32`).
+    /// Red, green, blue, alpha (Terminal Graphics Protocol `f=32`).
     Rgba8,
-    /// Red, green, blue without alpha (Kitty graphics protocol `f=24`).
+    /// Red, green, blue without alpha (Terminal Graphics Protocol `f=24`).
     Rgb8,
 }
 
@@ -50,7 +50,7 @@ impl fmt::Display for PixelFormat {
 pub enum AlphaMode {
     /// RGB channels are premultiplied by alpha (standard compositor output).
     Premultiplied,
-    /// RGB channels are independent of alpha (required by the Kitty graphics protocol).
+    /// RGB channels are independent of alpha (required by the Terminal Graphics Protocol).
     Straight,
 }
 
