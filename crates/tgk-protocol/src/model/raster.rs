@@ -140,21 +140,11 @@ impl Canvas {
                 } else {
                     source.sample(u, v)
                 };
-                self.blend(origin, column, line, pixel);
+                let (x, y) = (offset(column - origin.0), offset(line - origin.1));
+                let start = (usize_from(y) * usize_from(self.width) + usize_from(x)) * 4;
+                blend_over(&mut self.pixels[start..start + 4], pixel);
             }
         }
-    }
-
-    fn blend(&mut self, origin: (i64, i64), x: i64, y: i64, pixel: [u8; 4]) {
-        let (x, y) = (x - origin.0, y - origin.1);
-        let (Ok(x), Ok(y)) = (u32::try_from(x), u32::try_from(y)) else {
-            return;
-        };
-        if x >= self.width || y >= self.height {
-            return;
-        }
-        let start = (usize_from(y) * usize_from(self.width) + usize_from(x)) * 4;
-        blend_over(&mut self.pixels[start..start + 4], pixel);
     }
 }
 
@@ -524,7 +514,7 @@ fn pixel_center(pixel: i64) -> f64 {
     pixel + 0.5
 }
 
-/// A distance in pixels within a placement, which fits 32 bits.
+/// A distance in pixels within a placement or canvas, which fits 32 bits.
 fn offset(distance: i64) -> u32 {
     u32::try_from(distance).unwrap_or(0)
 }

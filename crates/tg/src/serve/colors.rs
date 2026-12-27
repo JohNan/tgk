@@ -42,7 +42,6 @@ pub(crate) struct Colors {
     pub(crate) background: Rgba8,
     pub(crate) foreground: Rgba8,
     pub(crate) source: Source,
-    pub(crate) follows_appearance: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,7 +104,6 @@ pub(crate) fn resolve(
         background: background.unwrap_or(default_background),
         foreground: terminal.map_or(default_foreground, |terminal| terminal.foreground),
         source,
-        follows_appearance: terminal.is_some_and(|terminal| terminal.follows_appearance),
     }
 }
 
@@ -146,7 +144,6 @@ pub(crate) struct TerminalColors {
     background: Rgba8,
     foreground: Rgba8,
     source: Source,
-    follows_appearance: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -289,13 +286,11 @@ fn ghostty_colors(
     environment: &Environment,
     source: Source,
 ) -> TerminalColors {
-    let mut follows_appearance = false;
-    let theme = settings.theme.as_deref().and_then(|theme| {
-        let (name, follows) = pick_theme(theme, appearance);
-        follows_appearance = follows;
-        ghostty_theme_colors(name, environment)
-    });
-    let theme = theme.unwrap_or_default();
+    let theme = settings
+        .theme
+        .as_deref()
+        .and_then(|theme| ghostty_theme_colors(pick_theme(theme, appearance), environment))
+        .unwrap_or_default();
     TerminalColors {
         // Fallback to Ghostty's built-in defaults.
         background: settings
@@ -307,7 +302,6 @@ fn ghostty_colors(
             .or(theme.foreground)
             .unwrap_or(Rgba8::WHITE),
         source,
-        follows_appearance,
     }
 }
 
@@ -318,8 +312,8 @@ fn ghostty_theme_colors(name: &str, environment: &Environment) -> Option<Setting
     Some(colors)
 }
 
-// Parses Ghostty's `theme` value (single name or `light:A,dark:B`) and returns `(name, adaptive)`.
-fn pick_theme(theme: &str, appearance: Option<ColorScheme>) -> (&str, bool) {
+// Parses Ghostty's `theme` value (single name or `light:A,dark:B`) and returns the theme name.
+fn pick_theme(theme: &str, appearance: Option<ColorScheme>) -> &str {
     let mut light = None;
     let mut dark = None;
     for part in theme.split(',') {
@@ -330,15 +324,12 @@ fn pick_theme(theme: &str, appearance: Option<ColorScheme>) -> (&str, bool) {
         }
     }
     match (light, dark) {
-        (Some(light), Some(dark)) => (
-            match appearance {
-                Some(ColorScheme::Light) => light,
-                _ => dark,
-            },
-            true,
-        ),
-        (Some(one), None) | (None, Some(one)) => (one, false),
-        (None, None) => (theme.trim(), false),
+        (Some(light), Some(dark)) => match appearance {
+            Some(ColorScheme::Light) => light,
+            _ => dark,
+        },
+        (Some(one), None) | (None, Some(one)) => one,
+        (None, None) => theme.trim(),
     }
 }
 
@@ -381,9 +372,7 @@ fn cmux(
         || config.colored
         || setting("terminal.adaptiveDefaultTheme").as_deref() == Some("0")
     {
-        let mut colors = ghostty_colors(&config, appearance, environment, Source::Cmux);
-        colors.follows_appearance &= fixed.is_none();
-        return colors;
+        return ghostty_colors(&config, appearance, environment, Source::Cmux);
     }
     let (name, background, foreground) = match appearance {
         Some(ColorScheme::Light) => (
@@ -402,7 +391,6 @@ fn cmux(
         background: theme.background.unwrap_or(background),
         foreground: theme.foreground.unwrap_or(foreground),
         source: Source::Cmux,
-        follows_appearance: fixed.is_none(),
     }
 }
 
@@ -467,7 +455,6 @@ fn herdr(home: &Path, appearance: Option<ColorScheme>) -> TerminalColors {
         background,
         foreground,
         source: Source::Herdr,
-        follows_appearance: fixed.is_none() && light_theme != dark_theme,
     }
 }
 
@@ -515,7 +502,6 @@ fn kitty(environment: &Environment) -> TerminalColors {
             .foreground
             .unwrap_or(Rgba8::opaque(0xdd, 0xdd, 0xdd)),
         source: Source::Kitty,
-        follows_appearance: false,
     }
 }
 
@@ -645,7 +631,6 @@ mod tests {
         let colors = ghostty(Some(ColorScheme::Dark), &ghostty_environment(&scratch));
         assert_eq!(colors.background, Rgba8::opaque(0x28, 0x2c, 0x34));
         assert_eq!(colors.source, Source::Ghostty);
-        assert!(!colors.follows_appearance);
     }
 
     #[test]
@@ -664,7 +649,6 @@ mod tests {
         let light = ghostty(Some(ColorScheme::Light), &environment);
         assert_eq!(light.background, Rgba8::opaque(0xfb, 0xfa, 0xf7));
         assert_eq!(light.foreground, Rgba8::opaque(0x1f, 0x23, 0x28));
-        assert!(light.follows_appearance);
         let dark = ghostty(Some(ColorScheme::Dark), &environment);
         assert_eq!(dark.background, Rgba8::opaque(0x10, 0x10, 0x10));
         scratch.write("config/ghostty/more", "background = #123456\n");
@@ -681,13 +665,13 @@ mod tests {
 
     #[test]
     fn themes_are_picked_by_appearance() {
-        assert_eq!(pick_theme("Ink", None), ("Ink", false));
+        assert_eq!(pick_theme("Ink", None), "Ink");
         assert_eq!(
             pick_theme("dark: Ink , light: Paper", Some(ColorScheme::Light)),
-            ("Paper", true)
+            "Paper"
         );
-        assert_eq!(pick_theme("light:Paper,dark:Ink", None), ("Ink", true));
-        assert_eq!(pick_theme("light:Paper", None), ("Paper", false));
+        assert_eq!(pick_theme("light:Paper,dark:Ink", None), "Ink");
+        assert_eq!(pick_theme("light:Paper", None), "Paper");
     }
 
     #[test]
@@ -751,10 +735,8 @@ mod tests {
         assert_eq!(light.background, Rgba8::opaque(0xfe, 0xff, 0xff));
         assert_eq!(light.foreground, Rgba8::BLACK);
         assert_eq!(light.source, Source::Cmux);
-        assert!(light.follows_appearance);
         let dark = cmux(Some(ColorScheme::Light), &environment, cmux_settings(DARK));
         assert_eq!(dark.background, Rgba8::opaque(0x1e, 0x1e, 0x1e));
-        assert!(!dark.follows_appearance);
         let bare = cmux(
             Some(ColorScheme::Light),
             &ghostty_environment(&scratch),
@@ -799,10 +781,8 @@ mod tests {
             cmux_settings(FOLLOWING),
         );
         assert_eq!(light.background, Rgba8::opaque(0xef, 0xf1, 0xf5));
-        assert!(light.follows_appearance);
         let fixed = cmux(Some(ColorScheme::Light), &environment, cmux_settings(DARK));
         assert_eq!(fixed.background, Rgba8::opaque(0x1e, 0x1e, 0x2e));
-        assert!(!fixed.follows_appearance);
         // Nightly builds fall back to the release cmux config until they have their own.
         let nightly = Environment {
             cmux_bundle: Some(format!("{CMUX_BUNDLE}.nightly")),
@@ -827,7 +807,6 @@ mod tests {
         assert_eq!(dark.background, Rgba8::opaque(0x17, 0x19, 0x1d));
         assert_eq!(dark.foreground, Rgba8::opaque(0xd2, 0xd4, 0xd9));
         assert_eq!(dark.source, Source::Herdr);
-        assert!(dark.follows_appearance);
         assert_eq!(background(Some(ColorScheme::Light)), Rgba8::WHITE);
         scratch.write(
             "herdr-app/settings.json",
@@ -835,7 +814,6 @@ mod tests {
         );
         let fixed = herdr(&home, Some(ColorScheme::Light));
         assert_eq!(fixed.background, Rgba8::opaque(0x17, 0x19, 0x1d));
-        assert!(!fixed.follows_appearance);
         scratch.write(
             "herdr-app/settings.json",
             r#"{"theme": {"light": "paper", "dark": "ink"}}"#,
@@ -845,11 +823,9 @@ mod tests {
             Rgba8::opaque(0x11, 0x17, 0x20)
         );
         assert_eq!(background(Some(ColorScheme::Light)), Rgba8::WHITE);
-        assert!(herdr(&home, Some(ColorScheme::Light)).follows_appearance);
         scratch.write("herdr-app/settings.json", r#"{"theme": "moss"}"#);
         let one = herdr(&home, Some(ColorScheme::Light));
         assert_eq!(one.background, Rgba8::opaque(0x15, 0x1c, 0x19));
-        assert!(!one.follows_appearance);
     }
 
     #[test]
@@ -949,7 +925,6 @@ mod tests {
             background: Rgba8::opaque(0x17, 0x19, 0x1d),
             foreground: Rgba8::opaque(0xd2, 0xd4, 0xd9),
             source: Source::Herdr,
-            follows_appearance: true,
         };
         let terminal = resolve(Asked::default(), Some(ColorScheme::Light), Some(herdr));
         assert_eq!(terminal.background, herdr.background);

@@ -1,7 +1,6 @@
 //! `tg doctor`: checks terminal capabilities and Ladybird host health.
 
 use std::fmt::Write as _;
-use std::io::{self, Write as _};
 use std::sync::mpsc;
 
 use supports_color::Stream;
@@ -42,10 +41,7 @@ pub(crate) fn run(doctor: &Doctor, global: &GlobalOptions) -> Result<(), Error> 
         text
     };
     // Write after the terminal is restored so output behaves like normal stdout.
-    io::stdout()
-        .lock()
-        .write_all(report.as_bytes())
-        .map_err(Error::Output)
+    crate::print(&report)
 }
 
 // Match bpaf's color decision: colorize only when both stdout and stderr support color.

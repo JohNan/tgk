@@ -432,7 +432,6 @@ mod tests {
             background: Rgba8::opaque(0x28, 0x2c, 0x34),
             foreground: Rgba8::WHITE,
             source: super::super::colors::Source::Guess,
-            follows_appearance: false,
         };
         let size = SvgSize::of(r#"<svg viewBox="0 0 400 200">"#);
         let document = document(r#"<svg viewBox="0 0 400 200"></svg>"#, size, &colors);
@@ -451,7 +450,6 @@ mod tests {
             background: Rgba8::WHITE,
             foreground: Rgba8::opaque(0, 0, 0),
             source: super::super::colors::Source::Guess,
-            follows_appearance: false,
         };
         let body = |markup: &str| {
             let document = document(markup, SvgSize::of(markup), &colors);

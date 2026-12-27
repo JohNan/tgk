@@ -218,14 +218,13 @@ impl Terminal {
         sink: S,
     ) -> Result<Self, (Tty, OpenError)> {
         let mut decoder = Decoder::with_paste_limit(options.paste_limit);
-        let timeout = options.probe_timeout.unwrap_or_else(|| {
-            if Environment::current().ssh {
-                REMOTE_PROBE_TIMEOUT
-            } else {
-                PROBE_TIMEOUT
-            }
+        let environment = Environment::current();
+        let timeout = options.probe_timeout.unwrap_or(if environment.ssh {
+            REMOTE_PROBE_TIMEOUT
+        } else {
+            PROBE_TIMEOUT
         });
-        let (capabilities, pending) = probe::run(&tty, timeout, &mut decoder);
+        let (capabilities, pending) = probe::run(&tty, timeout, environment, &mut decoder);
         decoder.set_extended_cursor_reports(capabilities.extended_cursor_reports);
         decoder.set_mouse_point_scale(capabilities.mouse_point_scale());
         let duplicate = |tty: &Tty| {

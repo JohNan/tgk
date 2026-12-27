@@ -85,11 +85,11 @@ impl ImageFile {
         };
         // Canonicalize so the terminal can locate the file regardless of its working directory.
         let canonical = path.canonicalize().map_err(io)?;
-        let mut file = File::open(&canonical).map_err(io)?;
+        let file = File::open(&canonical).map_err(io)?;
         let len = file.metadata().map_err(io)?.len();
-        let mut header = [0; 24];
-        let read = read_up_to(&mut file, &mut header).map_err(io)?;
-        let size = parse_header(&header[..read]).map_err(|png| {
+        let mut header = Vec::with_capacity(24);
+        file.take(24).read_to_end(&mut header).map_err(io)?;
+        let size = parse_header(&header).map_err(|png| {
             if png {
                 ImageError::BadPng {
                     path: path.to_owned(),
@@ -142,19 +142,6 @@ impl ImageFile {
             source,
         })
     }
-}
-
-fn read_up_to(reader: &mut impl Read, buffer: &mut [u8]) -> io::Result<usize> {
-    let mut read = 0;
-    while read < buffer.len() {
-        match reader.read(&mut buffer[read..]) {
-            Ok(0) => break,
-            Ok(count) => read += count,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(read)
 }
 
 /// Parses dimensions from the PNG signature + IHDR chunk. Returns `Err(true)` if the file starts

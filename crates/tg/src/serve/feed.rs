@@ -11,7 +11,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use tgk::json::Json;
-use tgk::log::Level;
 
 const POLL: Duration = Duration::from_millis(150);
 const MAX_LINE: usize = 16 << 20;
@@ -85,15 +84,7 @@ impl Lines {
         while let Some(end) = self.partial[start..].iter().position(|&byte| byte == b'\n') {
             let line = &self.partial[start..start + end];
             start += end + 1;
-            let update = match std::str::from_utf8(line) {
-                Ok(line) => crate::chart::update(line),
-                Err(_) => Err("skipping non-UTF-8 update".to_owned()),
-            };
-            match update {
-                Ok(Some(update)) => updates.push(update),
-                Ok(None) => {}
-                Err(why) => tgk::log::write(Level::Warn, module_path!(), format_args!("{why}")),
-            }
+            updates.extend(crate::chart::update(line));
         }
         self.partial.drain(..start);
         if self.partial.len() > MAX_LINE {

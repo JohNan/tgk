@@ -228,8 +228,9 @@ impl Server {
         watch_appearance(sender.clone(), appearance);
         let terminal = colors::terminal_colors(appearance);
         let colors = colors::resolve(asked, appearance, terminal);
+        let p3 = p3(global);
         let decoder = decoder(global, sender.clone());
-        let posters = poster_writer(sender.clone(), p3(global));
+        let posters = poster_writer(sender.clone(), p3);
         Self {
             out: BufWriter::new(io::stdout()),
             sender,
@@ -251,7 +252,7 @@ impl Server {
             colors,
             appearance,
             terminal,
-            p3: p3(global),
+            p3,
             motion: true,
             frames: Frames::default(),
             names: SharedNames::new(),
@@ -322,13 +323,13 @@ impl Server {
         ));
     }
 
-    fn error(&mut self, view: Option<&str>, message: &str, fatal: bool) {
+    fn error(&mut self, view: Option<&str>, message: &str) {
         self.send(&event(
             "error",
             [
                 ("view", view.map_or(Json::Null, Json::from)),
                 ("message", Json::from(message)),
-                ("fatal", Json::Bool(fatal)),
+                ("fatal", Json::Bool(false)),
             ],
         ));
     }
@@ -385,7 +386,7 @@ impl Server {
         match message {
             Message::Request(Ok(request)) => self.request(request),
             Message::Request(Err(why)) => {
-                self.error(None, &format!("invalid request: {why}"), false);
+                self.error(None, &format!("invalid request: {why}"));
             }
             Message::InputClosed => self.done = true,
             Message::Renderer(slot, event) => {
@@ -416,13 +417,7 @@ impl Server {
                         .as_ref()
                         .is_some_and(|followed| followed.id == feed)
                 {
-                    if let Content::Ladybird {
-                        page, posted: true, ..
-                    } = &view.content
-                    {
-                        let _ = page.post_message(&Json::object([("update", update.clone())]));
-                    }
-                    view.history.push(update);
+                    view.update(update);
                 }
             }
             Message::Appearance(appearance, terminal) => {
@@ -470,7 +465,7 @@ impl Server {
         if !self.views.contains_key(id) {
             // Silently ignore late acks/credits/closes for recently closed views.
             if !matches!(op, ViewOp::Ack { .. } | ViewOp::Credit | ViewOp::Close) {
-                self.error(Some(id), "unknown view", false);
+                self.error(Some(id), "unknown view");
             }
             return;
         }
@@ -525,27 +520,13 @@ impl Server {
             ViewOp::Update(update) => {
                 let view = self.view(id);
                 view.unsettled = Some(Unsettled::Change(now));
-                let is_chart = matches!(view.spec, Spec::Chart { .. });
-                if let Content::Ladybird { page, posted, .. } = &view.content
-                    && (*posted || !is_chart)
-                {
-                    let _ = page.post_message(&Json::object([("update", update.clone())]));
-                }
-                if is_chart {
-                    view.history.push(update);
-                }
+                view.update(update);
             }
             ViewOp::Dialog(answer) => {
                 let answer = answer.map_or(DialogAnswer::Cancel, DialogAnswer::Accept);
-                if let Content::Ladybird { renderer, .. } = &mut self.view(id).content {
-                    let _ = renderer.command(Command::CloseDialog(answer));
-                }
+                self.view(id).command(Command::CloseDialog(answer));
             }
-            ViewOp::Menu(item) => {
-                if let Content::Ladybird { renderer, .. } = &mut self.view(id).content {
-                    let _ = renderer.command(Command::CloseMenu(item));
-                }
-            }
+            ViewOp::Menu(item) => self.view(id).command(Command::CloseMenu(item)),
             ViewOp::Snapshot { request, width } => {
                 self.view(id).snapshots.push((request, width, now));
                 self.answer_snapshots(id, now);
@@ -555,11 +536,9 @@ impl Server {
                 if self.waiting.as_deref() == Some(id) {
                     self.waiting = None;
                 }
+                self.stop_renderer(id);
                 if let Some(mut view) = self.views.remove(id) {
                     view.output.abandon();
-                    if let Some(slot) = view.stop_content() {
-                        self.slots.remove(&slot);
-                    }
                     view.output.remove_posters();
                 }
                 self.send_view("closed", id, []);
@@ -589,11 +568,9 @@ impl Server {
         if self.waiting.as_ref() == Some(&id) {
             self.waiting = None;
         }
+        self.stop_renderer(&id);
         if let Some(mut old) = self.views.remove(&id) {
             old.output.abandon();
-            if let Some(slot) = old.stop_content() {
-                self.slots.remove(&slot);
-            }
             if old.spec == spec {
                 kept = Some((old.history, old.feed));
             }
@@ -1044,9 +1021,7 @@ impl Server {
             return;
         };
         if view.activity != Activity::Focused {
-            if let Content::Ladybird { renderer, .. } = &mut view.content {
-                let _ = renderer.command(Command::CloseDialog(DialogAnswer::Cancel));
-            }
+            view.command(Command::CloseDialog(DialogAnswer::Cancel));
             return;
         }
         let (kind, default) = match &dialog.kind {
@@ -1070,9 +1045,7 @@ impl Server {
             return;
         };
         if view.activity != Activity::Focused {
-            if let Content::Ladybird { renderer, .. } = &mut view.content {
-                let _ = renderer.command(Command::CloseMenu(None));
-            }
+            view.command(Command::CloseMenu(None));
             return;
         }
         let items = menu
@@ -1127,7 +1100,7 @@ impl Server {
                     ("rows", Json::from(cells.rows)),
                 ],
             ),
-            Err(why) => self.error(Some(id), &format!("couldn't write poster: {why}"), false),
+            Err(why) => self.error(Some(id), &format!("couldn't write poster: {why}")),
         }
     }
 
@@ -1243,7 +1216,7 @@ impl Server {
             }
             match view.output.publish(&mut self.names, p3, self.frames) {
                 Some(Ok(fields)) => self.send_view("frame", &id, fields),
-                Some(Err(why)) => self.error(Some(&id), &why, false),
+                Some(Err(why)) => self.error(Some(&id), &why),
                 None => {}
             }
         }
@@ -1272,6 +1245,26 @@ impl View {
         match &self.content {
             Content::Ladybird { page, .. } => Some(page),
             _ => None,
+        }
+    }
+
+    fn command(&mut self, command: Command) {
+        if let Content::Ladybird { renderer, .. } = &mut self.content {
+            let _ = renderer.command(command);
+        }
+    }
+
+    /// Sends `update` to the page. Charts also record it for replay, and hold off sending until
+    /// the chart itself has been posted.
+    fn update(&mut self, update: Json) {
+        let is_chart = matches!(self.spec, Spec::Chart { .. });
+        if let Content::Ladybird { page, posted, .. } = &self.content
+            && (*posted || !is_chart)
+        {
+            let _ = page.post_message(&Json::object([("update", update.clone())]));
+        }
+        if is_chart {
+            self.history.push(update);
         }
     }
 }

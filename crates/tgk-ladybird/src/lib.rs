@@ -7,15 +7,12 @@
 //! process to run Ladybird's sandboxed image decoder.
 //!
 //! ```no_run
-//! use std::sync::mpsc;
-//!
 //! use tgk_core::{EventSink, PixelSize, Renderer, RendererEvent, Viewport};
 //! use tgk_ladybird::{LadybirdOptions, LadybirdRenderer};
 //!
 //! let mut renderer = LadybirdRenderer::new(&LadybirdOptions::new())?;
 //! renderer.page().navigate("https://example.com/")?;
-//! let (sender, events) = mpsc::sync_channel(64);
-//! let sink = EventSink::new(move |event| sender.send(event).is_ok());
+//! let (sink, events) = EventSink::channel(64);
 //! renderer.start(Viewport::new(PixelSize::new(800, 600)), sink)?;
 //! for event in events {
 //!     if let RendererEvent::Frame(frame) = event {

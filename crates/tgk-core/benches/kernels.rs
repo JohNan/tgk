@@ -129,11 +129,12 @@ fn downscale_opaque_to_rgb(bencher: Bencher, scale: f64) {
     let mut downscaler = Downscaler::new(SIZE, scaled(scale));
     let mut dst = vec![0; pixels(scaled(scale)) * 3];
     bencher.counter(BytesCount::new(src.len())).bench_local(|| {
-        downscaler.run(
+        downscaler.run_in_bands(
             black_box(&src),
             black_box(&mut dst),
             PixelFormat::Rgb8,
             true,
+            1,
         );
     });
 }
@@ -145,11 +146,12 @@ fn downscale_translucent_to_rgba(bencher: Bencher, scale: f64) {
     let mut downscaler = Downscaler::new(SIZE, scaled(scale));
     let mut dst = vec![0; pixels(scaled(scale)) * 4];
     bencher.counter(BytesCount::new(src.len())).bench_local(|| {
-        downscaler.run(
+        downscaler.run_in_bands(
             black_box(&src),
             black_box(&mut dst),
             PixelFormat::Rgba8,
             false,
+            1,
         );
     });
 }

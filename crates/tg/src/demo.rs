@@ -1,7 +1,6 @@
 //! `tg demo` (animated ECharts showcase) and hidden `tg dev` (motion and input test galleries).
 
 use std::fmt::Write as _;
-use std::io::{self, Write as _};
 
 use tgk::ladybird::{LadybirdError, LadybirdRenderer};
 use tgk::log::Level;
@@ -38,10 +37,7 @@ pub(crate) fn dev(dev: &Dev, global: &GlobalOptions) -> Result<(), Error> {
         for (name, description) in GALLERIES {
             let _ = writeln!(list, "{name:<8} {description}");
         }
-        return io::stdout()
-            .lock()
-            .write_all(list.as_bytes())
-            .map_err(Error::Output);
+        return crate::print(&list);
     }
     match &dev.gallery {
         None => gallery(global, Keys::Showcase, showcase()),

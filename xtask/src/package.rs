@@ -22,7 +22,7 @@ use tgk_ladybird::protocol::VERSION;
 use tgk_ladybird::runtime::{self as ladybird_runtime, BUNDLED, RuntimeManifest};
 
 use crate::files::{self, text};
-use crate::runtime::{self, Artifacts, Platform, Signing, Tools};
+use crate::runtime::{self, Artifacts, Platform, Signing};
 use crate::step::Step;
 use crate::{Error, host};
 
@@ -82,7 +82,7 @@ pub(crate) fn run(options: &Options) -> Result<(), Error> {
     let carried = paths.package.join(BUNDLED);
     let into = carried.parent().unwrap_or(&paths.package);
     files::create_dir(into)?;
-    let mut runtime = runtime::unpack(&artifacts.archive, into, &Tools::default())?;
+    let mut runtime = runtime::unpack(&artifacts.archive, into)?;
     files::rename(&runtime.directory, &carried)?;
     runtime.directory = carried;
     if let Signing::DeveloperId { notary_profile, .. } = &options.signing {
@@ -173,7 +173,7 @@ fn as_made(file: &Path) -> Result<(), Error> {
             file.display()
         )));
     };
-    let digest = Tools::default().sha256(file)?;
+    let digest = runtime::sha256(file)?;
     if digest == written {
         Ok(())
     } else {

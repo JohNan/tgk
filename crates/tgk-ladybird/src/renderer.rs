@@ -140,7 +140,6 @@ pub struct LadybirdRenderer {
     viewport: Option<Viewport>,
     activity: Activity,
     next_generation: u32,
-    stopped: bool,
 }
 
 impl LadybirdRenderer {
@@ -163,7 +162,6 @@ impl LadybirdRenderer {
             viewport: None,
             activity: Activity::Focused,
             next_generation: 1,
-            stopped: false,
         })
     }
 
@@ -198,17 +196,17 @@ impl LadybirdRenderer {
         })?;
         self.next_generation += 1;
         let spec = ring.spec();
-        self.session.shared.lock().rings.push(ring);
+        self.session.shared.rings().push(ring);
         Ok(spec)
     }
 
     fn send(&self, message: ToHost) -> Result<(), RendererError> {
-        if self.stopped {
+        let Some(outgoing) = self.session.connection.outgoing() else {
             return Err(RendererError::NotRunning);
-        }
+        };
         self.session
             .shared
-            .send(self.session.connection.outgoing(), message)
+            .send(Some(outgoing), message)
             .map_err(failed)
     }
 
@@ -226,7 +224,7 @@ fn failed(error: LadybirdError) -> RendererError {
 
 impl Renderer for LadybirdRenderer {
     fn start(&mut self, viewport: Viewport, sink: EventSink) -> Result<(), RendererError> {
-        if self.stopped || self.viewport.is_some() {
+        if self.session.connection.outgoing().is_none() || self.viewport.is_some() {
             return Err(RendererError::NotRunning);
         }
         let ring = self.new_ring(&viewport).map_err(failed)?;
@@ -264,8 +262,7 @@ impl Renderer for LadybirdRenderer {
             let fits = self
                 .session
                 .shared
-                .lock()
-                .rings
+                .rings()
                 .last()
                 .is_some_and(|ring| needed <= ring.slot_len() as u64);
             let ring = if fits {
@@ -345,10 +342,7 @@ impl Renderer for LadybirdRenderer {
     }
 
     fn stop(&mut self) -> Result<(), RendererError> {
-        if !self.stopped {
-            self.stopped = true;
-            self.session.connection.shutdown(STOP_TIMEOUT);
-        }
+        self.session.connection.shutdown(STOP_TIMEOUT);
         Ok(())
     }
 }

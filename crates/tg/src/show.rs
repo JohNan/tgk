@@ -7,7 +7,6 @@
 //! opening the terminal.
 
 use std::ffi::OsStr;
-use std::io::IsTerminal;
 use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -50,9 +49,7 @@ pub(crate) fn run(show: &Show, global: &GlobalOptions) -> Result<(), Error> {
         return to_file(show, global, source, output);
     }
     // Fail before starting Ladybird if stdout is redirected.
-    if !std::io::stdout().is_terminal() {
-        return Err(Error::NotTheTerminal);
-    }
+    session::require_terminal()?;
     // Start Ladybird and decode non-PNG images in parallel with terminal probing.
     let mut pages = sources
         .iter()

@@ -3,7 +3,8 @@
 use std::path::PathBuf;
 
 use tgk::json::Json;
-use tgk::{ColorScheme, GridSize, Rgba8};
+use tgk::term::{Modifiers, MouseButton};
+use tgk::{ColorScheme, GridSize, PointerKind, Rgba8};
 
 use super::svg::SvgSize;
 use crate::chart::Chartable;
@@ -142,21 +143,6 @@ pub(crate) struct Pointer {
     pub(crate) modifiers: Modifiers,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PointerKind {
-    Move,
-    Press(Button),
-    Release(Button),
-    Leave,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Button {
-    Left,
-    Middle,
-    Right,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Wheel {
     pub(crate) x: f64,
@@ -170,13 +156,6 @@ pub(crate) struct Wheel {
 pub(crate) struct KeyPress {
     pub(crate) key: String,
     pub(crate) modifiers: Modifiers,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct Modifiers {
-    pub(crate) shift: bool,
-    pub(crate) alt: bool,
-    pub(crate) ctrl: bool,
 }
 
 pub(crate) fn parse(line: &str) -> Result<Request, String> {
@@ -390,9 +369,9 @@ fn activity(json: &Json) -> Result<Activity, String> {
 
 fn pointer_kind(json: &Json) -> Result<PointerKind, String> {
     let button = || match json.get("button").and_then(Json::as_str) {
-        Some("left") | None => Ok(Button::Left),
-        Some("middle") => Ok(Button::Middle),
-        Some("right") => Ok(Button::Right),
+        Some("left") | None => Ok(MouseButton::Left),
+        Some("middle") => Ok(MouseButton::Middle),
+        Some("right") => Ok(MouseButton::Right),
         Some(other) => Err(format!("unknown mouse button: {other:.20}")),
     };
     match text(json, "kind")? {
@@ -405,11 +384,17 @@ fn pointer_kind(json: &Json) -> Result<PointerKind, String> {
 }
 
 fn modifiers(json: &Json) -> Modifiers {
-    Modifiers {
-        shift: flag(json, "shift"),
-        alt: flag(json, "alt") || flag(json, "meta"),
-        ctrl: flag(json, "ctrl"),
-    }
+    let held = |key, modifier| {
+        if flag(json, key) {
+            modifier
+        } else {
+            Modifiers::NONE
+        }
+    };
+    held("shift", Modifiers::SHIFT)
+        | held("alt", Modifiers::ALT)
+        | held("meta", Modifiers::ALT)
+        | held("ctrl", Modifiers::CTRL)
 }
 
 fn zoom(json: Option<&Json>) -> Option<f64> {
@@ -533,13 +518,10 @@ mod tests {
             Ok(Request::View {
                 view: "v".to_owned(),
                 op: ViewOp::Pointer(Pointer {
-                    kind: PointerKind::Press(Button::Right),
+                    kind: PointerKind::Press(MouseButton::Right),
                     x: 1.5,
                     y: 2.0,
-                    modifiers: Modifiers {
-                        ctrl: true,
-                        ..Modifiers::default()
-                    },
+                    modifiers: Modifiers::CTRL,
                 }),
             })
         );
@@ -549,10 +531,7 @@ mod tests {
                 view: "v".to_owned(),
                 op: ViewOp::Key(KeyPress {
                     key: "a".to_owned(),
-                    modifiers: Modifiers {
-                        alt: true,
-                        ..Modifiers::default()
-                    },
+                    modifiers: Modifiers::ALT,
                 }),
             })
         );

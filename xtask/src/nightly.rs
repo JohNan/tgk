@@ -6,7 +6,7 @@ use std::process::Child;
 use std::time::{Duration, Instant};
 
 use crate::step::{self, Step};
-use crate::{Error, workspace_root};
+use crate::{Error, files, workspace_root};
 
 /// Pinned nightly toolchain for `libFuzzer` instrumentation, kept fixed so runs stay comparable.
 pub(crate) const NIGHTLY: &str = "nightly-2026-12-03";
@@ -124,22 +124,15 @@ fn fuzz(seconds: u32, root: &Path) -> Result<Duration, Error> {
     let mut running: Vec<(Step, PathBuf, Child)> = Vec::new();
     for target in FUZZ_TARGETS {
         let corpus = root.join("fuzz/corpus").join(target);
-        fs::create_dir_all(&corpus).map_err(|source| Error::Io {
-            action: format!("create {}", corpus.display()),
-            source,
-        })?;
+        files::create_dir(&corpus)?;
         let step = fuzz_step(target, seconds);
         let relative = format!("target/fuzz/{target}.log");
         eprintln!("$ {step} > {relative}");
         let log = root.join(relative);
-        let output = File::create(&log).map_err(|source| Error::Io {
-            action: format!("create {}", log.display()),
-            source,
-        })?;
-        let errors = output.try_clone().map_err(|source| Error::Io {
-            action: format!("duplicate handle for {}", log.display()),
-            source,
-        })?;
+        let output = File::create(&log).map_err(files::io("create", &log))?;
+        let errors = output
+            .try_clone()
+            .map_err(files::io("duplicate handle for", &log))?;
         let child = step
             .command(root)
             .stdout(output)

@@ -8,125 +8,75 @@ use std::fs;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
 
 use tgk_ladybird::runtime::{
     ARCHIVE_EXTENSION, FileKind, MANIFEST, Runtime, RuntimeFile, is_sha256,
 };
 
-use crate::{Error, files};
+use crate::Error;
+use crate::files::{self, text};
+use crate::step::Step;
 
 /// Batch size for `sha256sum`/`shasum` invocations to stay well below `ARG_MAX`.
 const HASHED_AT_ONCE: usize = 256;
 
 const NEITHER: &str = "is neither a regular file, symlink, nor directory";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Tools {
-    sha256: (PathBuf, &'static [&'static str]),
-    tar: PathBuf,
-}
-
-impl Default for Tools {
-    fn default() -> Self {
-        Self {
-            sha256: sha256_program(),
-            tar: "tar".into(),
-        }
-    }
-}
-
-/// Picks `sha256sum` when available on `PATH`, falling back to `shasum -a 256` on older macOS.
-fn sha256_program() -> (PathBuf, &'static [&'static str]) {
+/// Builds the step that hashes `files`, using `sha256sum` when it is on `PATH` and falling back to
+/// `shasum -a 256` on older macOS.
+fn hashing(files: &[&Path]) -> Result<Step, Error> {
     let on_path = std::env::var_os("PATH").is_some_and(|path| {
         std::env::split_paths(&path).any(|directory| directory.join("sha256sum").is_file())
     });
-    if on_path {
-        ("sha256sum".into(), &[])
+    let (program, mut args) = if on_path {
+        ("sha256sum", vec!["--"])
     } else {
-        ("shasum".into(), &["-a", "256"])
+        ("shasum", vec!["-a", "256", "--"])
+    };
+    for file in files {
+        args.push(text(file)?);
     }
+    Ok(Step::program("computing SHA-256 digests", program, args))
 }
 
-impl Tools {
-    pub(crate) fn sha256(&self, file: &Path) -> Result<String, Error> {
-        let mut command = self.sha256_command();
-        command.arg(file);
-        let output = run(&self.sha256.0, &mut command)?;
-        let text = String::from_utf8_lossy(&output.stdout);
-        // `sha256sum` prefixes escaped filenames with a leading backslash.
-        let line = text.strip_prefix('\\').unwrap_or(&text);
-        line.get(..64)
-            .filter(|digest| is_sha256(digest))
-            .map(str::to_owned)
-            .ok_or_else(|| self.unexpected(&text))
-    }
+pub(crate) fn sha256(file: &Path) -> Result<String, Error> {
+    let output = hashing(&[file])?.output(Path::new("."))?;
+    // `sha256sum` prefixes escaped filenames with a leading backslash.
+    let line = output.strip_prefix('\\').unwrap_or(&output);
+    line.get(..64)
+        .filter(|digest| is_sha256(digest))
+        .map(str::to_owned)
+        .ok_or_else(|| unexpected(&output))
+}
 
-    fn sha256_all(&self, root: &Path, files: &[&Path]) -> Result<Vec<String>, Error> {
-        let mut digests = Vec::with_capacity(files.len());
-        for chunk in files.chunks(HASHED_AT_ONCE) {
-            let mut command = self.sha256_command();
-            command.args(chunk).current_dir(root);
-            let output = run(&self.sha256.0, &mut command)?;
-            let text = String::from_utf8_lossy(&output.stdout);
-            let lines: Vec<&str> = text.lines().collect();
-            if lines.len() != chunk.len() {
-                return Err(self.unexpected(&text));
-            }
-            for (line, file) in lines.into_iter().zip(chunk) {
-                // Format: `<64-hex-chars><space><space-or-*><path>`.
-                let digest = line.get(..64).filter(|digest| is_sha256(digest));
-                let name = line.get(66..);
-                match (digest, name) {
-                    (Some(digest), Some(name)) if Some(name) == file.to_str() => {
-                        digests.push(digest.to_owned());
-                    }
-                    _ => return Err(self.unexpected(line)),
+fn sha256_all(root: &Path, files: &[&Path]) -> Result<Vec<String>, Error> {
+    let mut digests = Vec::with_capacity(files.len());
+    for chunk in files.chunks(HASHED_AT_ONCE) {
+        let output = hashing(chunk)?.output(root)?;
+        let lines: Vec<&str> = output.lines().collect();
+        if lines.len() != chunk.len() {
+            return Err(unexpected(&output));
+        }
+        for (line, file) in lines.into_iter().zip(chunk) {
+            // Format: `<64-hex-chars><space><space-or-*><path>`.
+            let digest = line.get(..64).filter(|digest| is_sha256(digest));
+            let name = line.get(66..);
+            match (digest, name) {
+                (Some(digest), Some(name)) if Some(name) == file.to_str() => {
+                    digests.push(digest.to_owned());
                 }
+                _ => return Err(unexpected(line)),
             }
         }
-        Ok(digests)
     }
-
-    fn unpack(&self, archive: &Path, into: &Path) -> Result<(), Error> {
-        let mut command = Command::new(&self.tar);
-        command.arg("-xzf").arg(archive).arg("-C").arg(into);
-        run(&self.tar, &mut command).map(drop)
-    }
-
-    fn sha256_command(&self) -> Command {
-        let mut command = Command::new(&self.sha256.0);
-        command.args(self.sha256.1).arg("--");
-        command
-    }
-
-    fn unexpected(&self, output: &str) -> Error {
-        Error::Runtime(format!(
-            "unexpected output from {}: {:?}",
-            self.sha256.0.display(),
-            output.chars().take(200).collect::<String>()
-        ))
-    }
+    Ok(digests)
 }
 
-fn run(tool: &Path, command: &mut Command) -> Result<Output, Error> {
-    let output = command.stdin(Stdio::null()).output().map_err(|source| {
-        let mut problem = format!("could not run {}: {source}", tool.display());
-        if source.kind() == io::ErrorKind::NotFound {
-            problem.push_str(" (make sure it is on PATH)");
-        }
-        Error::Runtime(problem)
-    })?;
-    if output.status.success() {
-        return Ok(output);
-    }
-    let mut problem = format!("{} failed ({})", tool.display(), output.status);
-    let said = String::from_utf8_lossy(&output.stderr);
-    let said = said.trim();
-    if !said.is_empty() {
-        let _ = write!(problem, ": {}", said.chars().take(2000).collect::<String>());
-    }
-    Err(Error::Runtime(problem))
+fn unexpected(output: &str) -> Error {
+    Error::Runtime(format!(
+        "unexpected SHA-256 output: {:?}",
+        output.chars().take(200).collect::<String>()
+    ))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -169,7 +119,7 @@ fn contents(root: &Path) -> Result<BTreeMap<PathBuf, fs::Metadata>, Error> {
 
 /// Scans all files and symlinks under `root` (excluding `manifest.json`) and computes their
 /// SHA-256 digests.
-pub(crate) fn scan(root: &Path, tools: &Tools) -> Result<Vec<RuntimeFile>, Error> {
+pub(crate) fn scan(root: &Path) -> Result<Vec<RuntimeFile>, Error> {
     let contents = contents(root)?;
     let mut files = Vec::with_capacity(contents.len());
     for (path, metadata) in &contents {
@@ -203,7 +153,7 @@ pub(crate) fn scan(root: &Path, tools: &Tools) -> Result<Vec<RuntimeFile>, Error
         .filter(|(_, metadata)| metadata.is_file())
         .map(|(path, _)| path.as_path())
         .collect();
-    let digests = tools.sha256_all(root, &regular)?;
+    let digests = sha256_all(root, &regular)?;
     let sha256s = files.iter_mut().filter_map(|file| match &mut file.kind {
         FileKind::Regular { sha256, .. } => Some(sha256),
         FileKind::Link { .. } => None,
@@ -215,7 +165,7 @@ pub(crate) fn scan(root: &Path, tools: &Tools) -> Result<Vec<RuntimeFile>, Error
 }
 
 /// Compares the files on disk in `runtime` against its manifest and returns any discrepancies.
-pub(crate) fn damage(runtime: &Runtime, tools: &Tools) -> Result<Vec<Damage>, Error> {
+pub(crate) fn damage(runtime: &Runtime) -> Result<Vec<Damage>, Error> {
     let mut found = contents(&runtime.directory)?;
     let mut damage = Vec::new();
     let mut hashed: Vec<(&Path, &str)> = Vec::new();
@@ -275,7 +225,7 @@ pub(crate) fn damage(runtime: &Runtime, tools: &Tools) -> Result<Vec<Damage>, Er
         damage.push(Damage { path, problem });
     }
     let paths: Vec<&Path> = hashed.iter().map(|(path, _)| *path).collect();
-    let digests = tools.sha256_all(&runtime.directory, &paths)?;
+    let digests = sha256_all(&runtime.directory, &paths)?;
     for ((path, expected), digest) in hashed.into_iter().zip(digests) {
         if digest != expected {
             damage.push(Damage {
@@ -290,8 +240,9 @@ pub(crate) fn damage(runtime: &Runtime, tools: &Tools) -> Result<Vec<Damage>, Er
 
 /// Unpacks a runtime `.tar.gz` into an empty directory `into` and verifies archive naming,
 /// top-level layout, and every file against its manifest.
-pub(crate) fn unpack(archive: &Path, into: &Path, tools: &Tools) -> Result<Runtime, Error> {
-    tools.unpack(archive, into)?;
+pub(crate) fn unpack(archive: &Path, into: &Path) -> Result<Runtime, Error> {
+    let args = ["-xzf", text(archive)?, "-C", text(into)?];
+    Step::program("unpacking the runtime archive", "tar", args).quiet(Path::new("."))?;
     let layout = |problem: String| {
         Error::Runtime(format!(
             "{} is not a valid Ladybird runtime archive: {problem}",
@@ -329,7 +280,7 @@ pub(crate) fn unpack(archive: &Path, into: &Path, tools: &Tools) -> Result<Runti
             name(archive).display()
         )));
     }
-    let damage = damage(&runtime, tools)?;
+    let damage = damage(&runtime)?;
     if damage.is_empty() {
         Ok(runtime)
     } else {

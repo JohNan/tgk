@@ -267,10 +267,8 @@ impl Store {
         });
     }
 
-    pub(super) fn remove_unplaced(&mut self) -> usize {
-        let before = self.images.len();
+    pub(super) fn remove_unplaced(&mut self) {
         self.images.retain(|image| !image.placements.is_empty());
-        before - self.images.len()
     }
 }
 
@@ -348,7 +346,7 @@ mod tests {
         store.remove_placements(true, |id, _| id == 2);
         let ids: Vec<u32> = store.images.iter().map(|image| image.id).collect();
         assert_eq!(ids, [1, 3]);
-        assert_eq!(store.remove_unplaced(), 2);
+        store.remove_unplaced();
         assert_eq!(store.images.len(), 0);
     }
 

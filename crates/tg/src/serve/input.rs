@@ -3,10 +3,13 @@
 
 use std::time::Instant;
 
-use tgk::term::{Key, KeyEvent, Modifiers as KeyModifiers, MouseButton};
-use tgk::{Buttons, CellSize, Clicks, InputEvent, PixelPoint, PixelSize, PointerEvent, WheelEvent};
+use tgk::term::{Key, KeyEvent, Modifiers, MouseButton};
+use tgk::{
+    Buttons, CellSize, Clicks, InputEvent, PixelPoint, PixelSize, PointerEvent, PointerKind,
+    WheelEvent,
+};
 
-use super::protocol::{Button, KeyPress, Modifiers, Pointer, PointerKind, Wheel};
+use super::protocol::{KeyPress, Pointer, Wheel};
 
 #[derive(Debug, Default)]
 pub(crate) struct InputState {
@@ -24,32 +27,24 @@ impl InputState {
         now: Instant,
     ) -> InputEvent {
         let position = pixel(pointer.x, pointer.y, size, cell);
-        let modifiers = key_modifiers(pointer.modifiers);
-        let (kind, clicks) = match pointer.kind {
-            PointerKind::Move => (tgk::PointerKind::Move, 0),
-            PointerKind::Leave => (tgk::PointerKind::Leave, 0),
+        let clicks = match pointer.kind {
             PointerKind::Press(button) => {
-                let button = mouse_button(button);
                 self.buttons = self.buttons.with(button);
                 let at = (i64::from(position.x), i64::from(position.y));
-                let clicks = self.clicks.press(button, at, ratio, now);
-                (tgk::PointerKind::Press(button), clicks)
+                self.clicks.press(button, at, ratio, now)
             }
             PointerKind::Release(button) => {
-                let button = mouse_button(button);
                 self.buttons = self.buttons.without(button);
                 // Release carries the same click count as its matching press.
-                (
-                    tgk::PointerKind::Release(button),
-                    self.clicks.count().max(1),
-                )
+                self.clicks.count().max(1)
             }
+            _ => 0,
         };
         InputEvent::Pointer(PointerEvent {
-            kind,
+            kind: pointer.kind,
             position,
             buttons: self.buttons,
-            modifiers,
+            modifiers: pointer.modifiers,
             clicks,
         })
     }
@@ -61,10 +56,10 @@ impl InputState {
             .map(|button| {
                 self.buttons = self.buttons.without(button);
                 InputEvent::Pointer(PointerEvent {
-                    kind: tgk::PointerKind::Release(button),
+                    kind: PointerKind::Release(button),
                     position: PixelPoint::new(size.width / 2, size.height / 2),
                     buttons: self.buttons,
-                    modifiers: KeyModifiers::NONE,
+                    modifiers: Modifiers::NONE,
                     clicks: 1,
                 })
             })
@@ -74,10 +69,10 @@ impl InputState {
     /// Synthesizes a pointer-leave event so hover states (tooltips, links) clear on blur.
     pub(crate) fn leave(&self, size: PixelSize) -> InputEvent {
         InputEvent::Pointer(PointerEvent {
-            kind: tgk::PointerKind::Leave,
+            kind: PointerKind::Leave,
             position: PixelPoint::new(size.width / 2, size.height / 2),
             buttons: self.buttons,
-            modifiers: KeyModifiers::NONE,
+            modifiers: Modifiers::NONE,
             clicks: 0,
         })
     }
@@ -93,25 +88,27 @@ pub(crate) fn wheel(wheel: &Wheel, size: PixelSize, cell: CellSize) -> InputEven
         position: pixel(wheel.x, wheel.y, size, cell),
         delta_x: distance(wheel.dx, cell.width_px),
         delta_y: distance(wheel.dy, cell.height_px),
-        modifiers: key_modifiers(wheel.modifiers),
+        modifiers: wheel.modifiers,
     })
 }
 
 pub(crate) fn key(key: &KeyPress) -> Vec<InputEvent> {
-    let modifiers = key_modifiers(key.modifiers);
+    // Ctrl/Alt chords are shortcuts and should not insert literal text.
+    let shortcut =
+        key.modifiers.contains(Modifiers::CTRL) || key.modifiers.contains(Modifiers::ALT);
     let Some((name, text)) = named_key(&key.key) else {
         // Multi-character strings without Ctrl/Alt are treated as composed/pasted text.
-        let typed = key.key.chars().count() > 1 && !key.modifiers.ctrl && !key.modifiers.alt;
+        let typed = key.key.chars().count() > 1 && !shortcut;
         return if typed {
             vec![InputEvent::Text(key.key.clone())]
         } else {
             Vec::new()
         };
     };
-    // Ctrl/Alt chords are shortcuts and should not insert literal text.
-    let types = text.is_some() && !key.modifiers.ctrl && !key.modifiers.alt;
-    let mut press = KeyEvent::press(name, modifiers);
-    if let (true, Some(text)) = (types, text) {
+    let mut press = KeyEvent::press(name, key.modifiers);
+    if let Some(text) = text
+        && !shortcut
+    {
         press = press.with_text(text);
     }
     let release = press.release();
@@ -171,28 +168,6 @@ fn pixel(x: f64, y: f64, size: PixelSize, cell: CellSize) -> PixelPoint {
     )
 }
 
-fn mouse_button(button: Button) -> MouseButton {
-    match button {
-        Button::Left => MouseButton::Left,
-        Button::Middle => MouseButton::Middle,
-        Button::Right => MouseButton::Right,
-    }
-}
-
-fn key_modifiers(modifiers: Modifiers) -> KeyModifiers {
-    let mut bits = 0;
-    if modifiers.shift {
-        bits |= KeyModifiers::SHIFT.bits();
-    }
-    if modifiers.alt {
-        bits |= KeyModifiers::ALT.bits();
-    }
-    if modifiers.ctrl {
-        bits |= KeyModifiers::CTRL.bits();
-    }
-    KeyModifiers::from_bits(bits)
-}
-
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -204,10 +179,10 @@ mod tests {
 
     fn press(x: f64, y: f64) -> Pointer {
         Pointer {
-            kind: PointerKind::Press(Button::Left),
+            kind: PointerKind::Press(MouseButton::Left),
             x,
             y,
-            modifiers: Modifiers::default(),
+            modifiers: Modifiers::NONE,
         }
     }
 
@@ -240,7 +215,7 @@ mod tests {
         };
         assert_eq!(clicks(&mut state, &press(5.0, 5.0), start), 1);
         let release = Pointer {
-            kind: PointerKind::Release(Button::Left),
+            kind: PointerKind::Release(MouseButton::Left),
             ..press(5.0, 5.0)
         };
         assert_eq!(clicks(&mut state, &release, start), 1);
@@ -264,7 +239,7 @@ mod tests {
         let InputEvent::Pointer(leave) = state.leave(SIZE) else {
             panic!("expected pointer event");
         };
-        assert_eq!(leave.kind, tgk::PointerKind::Leave);
+        assert_eq!(leave.kind, PointerKind::Leave);
         assert!(leave.buttons.is_empty(), "buttons should be released first");
     }
 
@@ -276,7 +251,7 @@ mod tests {
                 y: 1.0,
                 dx: 0.0,
                 dy: -2.0,
-                modifiers: Modifiers::default(),
+                modifiers: Modifiers::NONE,
             },
             SIZE,
             CELL,
@@ -291,10 +266,7 @@ mod tests {
     fn keys_are_pressed_and_released_typing_their_text() {
         let typed = key(&KeyPress {
             key: "A".to_owned(),
-            modifiers: Modifiers {
-                shift: true,
-                ..Modifiers::default()
-            },
+            modifiers: Modifiers::SHIFT,
         });
         let [InputEvent::Key(press), InputEvent::Key(release)] = typed.as_slice() else {
             panic!("expected press and release: {typed:?}");
@@ -304,26 +276,20 @@ mod tests {
         assert_eq!(release.text, None);
         let shortcut = key(&KeyPress {
             key: "r".to_owned(),
-            modifiers: Modifiers {
-                ctrl: true,
-                ..Modifiers::default()
-            },
+            modifiers: Modifiers::CTRL,
         });
         assert!(matches!(&shortcut[0], InputEvent::Key(press) if press.text.is_none()));
         assert!(
-            matches!(&key(&KeyPress { key: "pagedown".to_owned(), modifiers: Modifiers::default() })[0],
+            matches!(&key(&KeyPress { key: "pagedown".to_owned(), modifiers: Modifiers::NONE })[0],
             InputEvent::Key(press) if press.key == Key::PageDown)
         );
         assert!(
-            matches!(&key(&KeyPress { key: "f5".to_owned(), modifiers: Modifiers::default() })[0],
+            matches!(&key(&KeyPress { key: "f5".to_owned(), modifiers: Modifiers::NONE })[0],
             InputEvent::Key(press) if press.key == Key::F(5))
         );
         let nonsense = KeyPress {
             key: "nonsense".to_owned(),
-            modifiers: Modifiers {
-                ctrl: true,
-                ..Modifiers::default()
-            },
+            modifiers: Modifiers::CTRL,
         };
         assert_eq!(key(&nonsense), []);
     }
@@ -333,9 +299,10 @@ mod tests {
         let typed = |key: &str, ctrl: bool| {
             super::key(&KeyPress {
                 key: key.to_owned(),
-                modifiers: Modifiers {
-                    ctrl,
-                    ..Modifiers::default()
+                modifiers: if ctrl {
+                    Modifiers::CTRL
+                } else {
+                    Modifiers::NONE
                 },
             })
         };

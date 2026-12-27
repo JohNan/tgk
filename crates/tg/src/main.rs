@@ -25,7 +25,7 @@ mod show;
 mod web;
 
 use std::fmt;
-use std::io;
+use std::io::{self, Write as _};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -88,6 +88,14 @@ fn run(cli: Cli) -> Result<(), Error> {
         Command::Licenses => licenses::run(),
         Command::Runtime => runtime::run(&global),
     }
+}
+
+/// Writes `text` to stdout.
+pub(crate) fn print(text: &str) -> Result<(), Error> {
+    io::stdout()
+        .lock()
+        .write_all(text.as_bytes())
+        .map_err(Error::Output)
 }
 
 /// Rejects the first option in `options` that is set, reporting a conflict with `with`.

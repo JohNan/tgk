@@ -169,8 +169,6 @@ impl Renderer for PixelSource {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::mpsc;
-
     use tgk_core::{AlphaMode, FrameBuffer, PixelFormat, PixelSize};
 
     use super::*;
@@ -188,8 +186,7 @@ mod tests {
         let (mut source, sender) = PixelSource::new();
         assert_eq!(sender.send(frame()), Err(SendError::NotStarted));
         assert_eq!(sender.viewport(), None);
-        let (events, received) = mpsc::sync_channel(4);
-        let sink = EventSink::new(move |event| events.send(event).is_ok());
+        let (sink, received) = EventSink::channel(4);
         let viewport = Viewport::new(PixelSize::new(2, 2));
         source.start(viewport, sink).unwrap();
         assert_eq!(sender.viewport(), Some(viewport));

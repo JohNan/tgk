@@ -400,11 +400,11 @@ impl ToolbarState {
         let (before, host, after) = split_address(address).unwrap_or(("", address, ""));
         let title = self.toolbar.title.trim();
         let (address_cols, title_cols) = share(
-            cells::text_width(before) + cells::text_width(host) + cells::text_width(after),
+            cells::text_width(address),
             cells::text_width(title),
             usize::from(room),
         );
-        let address = cells::truncate(&format!("{before}{host}{after}"), address_cols);
+        let address = cells::truncate(address, address_cols);
         let mut col = text.start;
         let mut left = address.as_str();
         for (part, style) in [

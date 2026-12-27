@@ -504,7 +504,7 @@ impl Output {
             generation: self.poster_generation,
             cells: self.cells,
             picture,
-            path: self.poster_path(self.cells),
+            path: self.poster_path(),
             limit,
         }
     }
@@ -520,9 +520,9 @@ impl Output {
         }
     }
 
-    pub(crate) fn poster_path(&self, cells: GridSize) -> PathBuf {
+    fn poster_path(&self) -> PathBuf {
         let mut name = self.poster_stem.clone().into_os_string();
-        name.push(format!("-{}x{}.png", cells.cols, cells.rows));
+        name.push(format!("-{}x{}.png", self.cells.cols, self.cells.rows));
         PathBuf::from(name)
     }
 

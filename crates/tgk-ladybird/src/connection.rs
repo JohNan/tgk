@@ -99,27 +99,24 @@ impl Connection {
             action: "create control socket",
             source,
         })?;
-        let output = match &options.log {
-            Some(log) => File::options()
-                .create(true)
-                .append(true)
-                .open(log)
-                .map_err(|source| LadybirdError::Io {
-                    action: "open Ladybird host log",
+        let (output, errors) = match &options.log {
+            Some(log) => {
+                let output = File::options()
+                    .create(true)
+                    .append(true)
+                    .open(log)
+                    .map_err(|source| LadybirdError::Io {
+                        action: "open Ladybird host log",
+                        source,
+                    })?;
+                let errors = output.try_clone().map_err(|source| LadybirdError::Io {
+                    action: "clone Ladybird host log handle",
                     source,
-                })?,
-            None => File::options()
-                .write(true)
-                .open("/dev/null")
-                .map_err(|source| LadybirdError::Io {
-                    action: "open /dev/null",
-                    source,
-                })?,
+                })?;
+                (Stdio::from(output), Stdio::from(errors))
+            }
+            None => (Stdio::null(), Stdio::null()),
         };
-        let errors = output.try_clone().map_err(|source| LadybirdError::Io {
-            action: "clone Ladybird host log handle",
-            source,
-        })?;
         let io = |source| LadybirdError::Io {
             action: "clone control socket",
             source,
@@ -130,8 +127,8 @@ impl Connection {
         command
             .arg("--temporary-profile")
             .stdin(Stdio::from(OwnedFd::from(theirs)))
-            .stdout(Stdio::from(output))
-            .stderr(Stdio::from(errors))
+            .stdout(output)
+            .stderr(errors)
             .env_clear()
             .envs(kept_environment());
         if options.hide_scrollbars {
@@ -246,21 +243,18 @@ fn kept_environment() -> impl Iterator<Item = (&'static str, OsString)> {
 fn write_loop(mut socket: UnixStream, queue: &Receiver<Outgoing>) {
     let mut release = Vec::with_capacity(16);
     for outgoing in queue {
-        let bytes = match outgoing {
+        let bytes = match &outgoing {
             Outgoing::Close => return,
             Outgoing::Message(bytes) => bytes,
-            Outgoing::Release { generation, slot } => {
+            &Outgoing::Release { generation, slot } => {
                 release.clear();
                 ToHost::ReleaseSlot(ReleaseSlot { generation, slot })
                     .encode(&mut release)
                     .expect("ReleaseSlot always fits within MAX_MESSAGE_LEN");
-                if socket.write_all(&release).is_err() {
-                    return;
-                }
-                continue;
+                &release
             }
         };
-        if socket.write_all(&bytes).is_err() {
+        if socket.write_all(bytes).is_err() {
             return;
         }
     }

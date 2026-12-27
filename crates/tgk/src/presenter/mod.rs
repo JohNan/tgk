@@ -180,9 +180,6 @@ impl Anchoring {
     }
 }
 
-/// Minimum source pixels per worker thread when downscaling (~512K pixels).
-const DOWNSCALE_BAND_PIXELS: u64 = 1 << 19;
-
 pub(crate) const DEFAULT_MAX_FPS: f64 = 60.0;
 pub(crate) const DEFAULT_TILE_SIZE: u32 = 256;
 pub(crate) const DEFAULT_TILING_THRESHOLD: f64 = 0.4;
@@ -1067,10 +1064,8 @@ impl Presenter {
             .stager
             .stage(area_len(size, 4), |bytes| match downscaler {
                 Some(downscaler) if size != full => {
-                    // A large picture is shrunk on several threads at once.
-                    let bands = tgk_core::parallel::share(full.area(), DOWNSCALE_BAND_PIXELS);
                     let (pixels, opaque) = (shadow.pixels(), shadow.is_opaque());
-                    downscaler.run_in_bands(pixels, bytes, PixelFormat::Rgba8, opaque, bands);
+                    downscaler.run(pixels, bytes, PixelFormat::Rgba8, opaque);
                 }
                 _ => shadow.copy_rect(PixelRect::from_size(full), bytes),
             })?;

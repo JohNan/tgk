@@ -97,7 +97,7 @@ pub struct TransportError {
 }
 
 impl TransportError {
-    fn new(transport: Transport, action: &'static str) -> impl FnOnce(io::Error) -> Self {
+    fn new(transport: Transport, action: &'static str) -> impl FnOnce(io::Error) -> Self + Copy {
         move |source| Self {
             transport,
             action,
@@ -356,10 +356,9 @@ impl Stager {
         let size = || u32::try_from(len).map_err(|_| io::Error::from(io::ErrorKind::FileTooLarge));
         match self.transport {
             Transport::SharedMemory => {
-                let len32 = size().map_err(TransportError::new(
-                    Transport::SharedMemory,
-                    "create shared-memory object",
-                ))?;
+                let error =
+                    TransportError::new(Transport::SharedMemory, "create shared-memory object");
+                let len32 = size().map_err(error)?;
                 let name = self.name(self.next);
                 self.next += 1;
                 let mut fill = Some(fill);
@@ -369,10 +368,7 @@ impl Stager {
                             fill(bytes);
                         }
                     })
-                    .map_err(TransportError::new(
-                        Transport::SharedMemory,
-                        "create shared-memory object",
-                    ))?;
+                    .map_err(error)?;
                 Ok(Staged::SharedMemory { name, len: len32 })
             }
             Transport::TempFile => {
@@ -387,10 +383,7 @@ impl Stager {
                 self.next += 1;
                 self.store
                     .create_file(&self.path, &self.buffer)
-                    .map_err(TransportError::new(
-                        Transport::TempFile,
-                        "write temporary file",
-                    ))?;
+                    .map_err(error)?;
                 Ok(Staged::TempFile {
                     path: self.path.as_os_str().as_bytes(),
                     len: len32,

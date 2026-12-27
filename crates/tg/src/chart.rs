@@ -349,17 +349,8 @@ fn follow_updates(page: Page) {
                     break;
                 }
             };
-            let update = match String::from_utf8(line) {
-                Ok(line) => update(&line),
-                Err(_) => Err("skipping non-UTF-8 update".to_owned()),
-            };
-            let update = match update {
-                Ok(Some(update)) => update,
-                Ok(None) => continue,
-                Err(why) => {
-                    log_warning(format_args!("{why}"));
-                    continue;
-                }
+            let Some(update) = update(&line) else {
+                continue;
             };
             if page
                 .post_message(&Json::object([("update", update)]))
@@ -372,17 +363,24 @@ fn follow_updates(page: Page) {
     });
 }
 
-/// Parses one JSONL update line for `tg chart --live` and `tg serve` feeds.
-pub(crate) fn update(line: &str) -> Result<Option<Json>, String> {
+/// Parses a JSONL update line for `tg chart --live` and `tg serve` feeds, logging invalid lines.
+pub(crate) fn update(line: &[u8]) -> Option<Json> {
+    let Ok(line) = std::str::from_utf8(line) else {
+        log_warning(format_args!("skipping non-UTF-8 update"));
+        return None;
+    };
     if line.trim().is_empty() {
-        return Ok(None);
+        return None;
     }
-    match Json::parse(line) {
-        Ok(update @ Json::Object(_)) => Ok(Some(update)),
-        _ => Err(format!(
+    let update = Json::parse(line)
+        .ok()
+        .filter(|update| update.as_object().is_some());
+    if update.is_none() {
+        log_warning(format_args!(
             "skipping update (expected a JSON object): {line:.80}"
-        )),
+        ));
     }
+    update
 }
 
 pub(crate) fn page(background: Option<Rgba8>) -> String {

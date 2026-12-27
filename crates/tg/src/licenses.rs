@@ -1,7 +1,5 @@
 //! `tg --licenses`: prints licenses for `tg`, embedded libraries, and crate dependencies.
 
-use std::io::{self, Write as _};
-
 use crate::Error;
 
 const TGK: &str = include_str!("../../../LICENSE");
@@ -56,10 +54,7 @@ pub(crate) fn text() -> String {
 }
 
 pub(crate) fn run() -> Result<(), Error> {
-    io::stdout()
-        .lock()
-        .write_all(text().as_bytes())
-        .map_err(Error::Output)
+    crate::print(&text())
 }
 
 #[cfg(test)]

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use rustix::process::Signal;
 use rustix::termios::LocalModes;
-use tgk::term::harness::{Harness, Outcome, Profile, Session};
+use tgk::term::harness::{Harness, Outcome, Profile, Session, find};
 use tgk::term::{Key, Modifiers};
 use tgk::{
     Activity, AlphaMode, App, CellPos, CellRect, Choice, ColorCorrection, ColorScheme, Command,
@@ -2067,12 +2067,6 @@ fn remove(bytes: &[u8], marker: &[u8]) -> Vec<u8> {
         Some(at) => [&bytes[..at], &bytes[at + marker.len()..]].concat(),
         None => bytes.to_vec(),
     }
-}
-
-fn find(output: &[u8], needle: &[u8]) -> Option<usize> {
-    output
-        .windows(needle.len())
-        .position(|bytes| bytes == needle)
 }
 
 /// Verifies every pixel in `canvas` equals opaque `rgb`, reporting the first mismatch if any.

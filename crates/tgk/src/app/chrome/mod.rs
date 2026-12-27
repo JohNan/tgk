@@ -352,8 +352,7 @@ impl Chrome {
     /// Rasterizes the toolbar bitmap if its visual state changed since the last paint.
     pub(crate) fn paint_toolbar(&mut self, cell: CellSize) -> Option<FrameBuffer> {
         let cols = self.next.size().cols;
-        let palette = self.palette;
-        self.toolbar.as_mut()?.paint(cols, cell, &palette)
+        self.toolbar.as_mut()?.paint(cols, cell, &self.palette)
     }
 
     /// Forces the toolbar bitmap to repaint on the next frame (e.g., after screen reset).

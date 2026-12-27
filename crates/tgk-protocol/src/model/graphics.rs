@@ -80,13 +80,10 @@ impl<M: Media> Model<M> {
         let control = body.split(|&byte| byte == b';').next().unwrap_or_default();
         let query = Command::parse(control).is_ok_and(|command| command.letter(b'a') == Some(b'q'));
         if !query && self.identified {
-            self.control.clear();
-            self.control
-                .extend_from_slice(&control[..control.len().min(80)]);
             self.violate_in(
                 format!(
                     "graphics command written to tmux ({})",
-                    String::from_utf8_lossy(&self.control)
+                    String::from_utf8_lossy(&control[..control.len().min(80)])
                 ),
                 Rule::Unwrapped,
             );

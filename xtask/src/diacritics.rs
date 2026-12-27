@@ -4,7 +4,7 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use crate::{Error, fetch, write_generated};
+use crate::{Error, fetch, files, write_generated};
 
 /// Pinned to the kitty commit that last modified `rowcolumn-diacritics.txt`.
 const SOURCE_URL: &str = "https://raw.githubusercontent.com/kovidgoyal/kitty/\
@@ -16,10 +16,7 @@ const TABLE: &str = "crates/tgk-protocol/src/placeholder/diacritics.rs";
 
 pub(crate) fn run(source: Option<&Path>, check: bool) -> Result<(), Error> {
     let list = match source {
-        Some(path) => std::fs::read_to_string(path).map_err(|source| Error::Io {
-            action: format!("read {}", path.display()),
-            source,
-        })?,
+        Some(path) => files::read(path)?,
         None => download()?,
     };
     let diacritics = parse(&list).map_err(Error::Diacritics)?;

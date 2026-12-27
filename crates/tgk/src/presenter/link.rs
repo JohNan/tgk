@@ -38,8 +38,8 @@ use super::overlay::{MOST_OVERLAYS, Overlay, Overlays, whole_cells};
 use super::quality::{After, Change, Detail, Frame, MOST_DIVISOR, Pace, Quality, Verdict};
 use super::scale::{REFINE_AFTER, ScaleConfig};
 use super::{
-    Anchoring, Config, Layout, Placing, Presenter, Shown, Strategy, Tally, Written, area_len,
-    delete, place, to_f64, transmit, upload,
+    Anchoring, Config, Layout, Placing, Presenter, Shown, Tally, Written, area_len, delete, place,
+    to_f64, transmit, upload,
 };
 use crate::encode::{Effort, Encoder, Enlarged, Fidelity, Source, reserve_total, room_for_png};
 use crate::shadow::Shadow;
@@ -957,9 +957,8 @@ impl Presenter {
         let mut tally = Tally::default();
         encoded.count(encoded.size.area(), &mut tally);
         Written {
-            strategy: Strategy::Single,
-            tally,
             scale: detail.scale(),
+            ..Written::full(tally)
         }
     }
 

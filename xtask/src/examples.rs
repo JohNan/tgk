@@ -9,10 +9,9 @@
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 use std::fmt::Write as _;
-use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::{Error, fetch, workspace_root, write_generated};
+use crate::{Error, fetch, files, workspace_root, write_generated};
 
 const TASK: &str = "fetch-echarts-examples";
 const REPOSITORY: &str = "apache/echarts-website";
@@ -105,7 +104,7 @@ struct Fetched {
 }
 
 pub(crate) fn run(check: bool) -> Result<(), Error> {
-    let mut files = BTreeMap::new();
+    let mut vendored = BTreeMap::new();
     let mut fetched = Vec::with_capacity(EXAMPLES.len());
     for name in EXAMPLES {
         let url = raw_url(&format!("{SCRIPTS}/{name}.js"));
@@ -113,9 +112,9 @@ pub(crate) fn run(check: bool) -> Result<(), Error> {
         let example = parse(name, &script).map_err(|problem| {
             Error::Examples(format!("cannot vendor example {name}: {problem}"))
         })?;
-        files.insert(format!("{name}.js"), script_file(name, &script));
+        vendored.insert(format!("{name}.js"), script_file(name, &script));
         for path in &example.data {
-            if let Entry::Vacant(entry) = files.entry(data_file(path)) {
+            if let Entry::Vacant(entry) = vendored.entry(data_file(path)) {
                 let url = raw_url(&format!("{SITE_ROOT}{path}"));
                 entry.insert(text(
                     fetch::download(&url, &format!("data file {path}"))?,
@@ -127,7 +126,7 @@ pub(crate) fn run(check: bool) -> Result<(), Error> {
     }
     let table = fetch::rustfmt(&table(&fetched), "the examples corpus table")?;
     let directory = workspace_root().join(DIRECTORY);
-    for file in stale_files(&directory, &files)? {
+    for file in stale_files(&directory, &vendored)? {
         if check {
             return Err(Error::Stale {
                 path: PathBuf::from(format!("{DIRECTORY}/{file}")),
@@ -135,13 +134,10 @@ pub(crate) fn run(check: bool) -> Result<(), Error> {
             });
         }
         let path = directory.join(&file);
-        fs::remove_file(&path).map_err(|source| Error::Io {
-            action: format!("remove {}", path.display()),
-            source,
-        })?;
+        files::remove(&path)?;
         eprintln!("removed {DIRECTORY}/{file}");
     }
-    for (file, text) in &files {
+    for (file, text) in &vendored {
         write_generated(&format!("{DIRECTORY}/{file}"), text.as_bytes(), check, TASK)?;
     }
     write_generated(TABLE, table.as_bytes(), check, TASK)
@@ -264,37 +260,15 @@ fn table(examples: &[Fetched]) -> String {
     source
 }
 
-/// Returns files under `directory` that are no longer in `files` (ignoring `README.md`).
-fn stale_files(directory: &Path, files: &BTreeMap<String, String>) -> Result<Vec<String>, Error> {
-    let mut stale = Vec::new();
-    let mut pending = vec![PathBuf::new()];
-    while let Some(relative) = pending.pop() {
-        let entries = match fs::read_dir(directory.join(&relative)) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(source) => {
-                return Err(Error::Io {
-                    action: format!("read {}", directory.join(&relative).display()),
-                    source,
-                });
-            }
-        };
-        for entry in entries {
-            let entry = entry.map_err(|source| Error::Io {
-                action: format!("read {}", directory.join(&relative).display()),
-                source,
-            })?;
-            let path = relative.join(entry.file_name());
-            if entry.path().is_dir() {
-                pending.push(path);
-                continue;
-            }
-            let name = path.to_string_lossy().replace('\\', "/");
-            if name != README && !files.contains_key(&name) {
-                stale.push(name);
-            }
-        }
+/// Returns files under `directory` that are no longer in `current` (ignoring `README.md`).
+fn stale_files(directory: &Path, current: &BTreeMap<String, String>) -> Result<Vec<String>, Error> {
+    if !directory.exists() {
+        return Ok(Vec::new());
     }
-    stale.sort();
-    Ok(stale)
+    Ok(files::walk(directory)?
+        .into_iter()
+        .filter(|(_, metadata)| !metadata.is_dir())
+        .filter_map(|(path, _)| Some(path.strip_prefix(directory).ok()?.to_str()?.to_owned()))
+        .filter(|name| name != README && !current.contains_key(name))
+        .collect())
 }

@@ -3,7 +3,6 @@
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::fs::File;
-use std::io::{BufRead as _, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -465,7 +464,7 @@ pub(super) fn mapped_files(runtime: &Path) -> Vec<String> {
     if pids.is_empty() {
         return Vec::new();
     }
-    let Ok(mut lsof) = Command::new("lsof")
+    let Ok(lsof) = Command::new("lsof")
         .args([
             "-n",
             "-P",
@@ -478,19 +477,13 @@ pub(super) fn mapped_files(runtime: &Path) -> Vec<String> {
             "-p",
             &pids.join(","),
         ])
-        .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .spawn()
+        .output()
     else {
         return Vec::new();
     };
-    let names = lsof.stdout.take().map_or_else(Vec::new, |stdout| {
-        BufReader::new(stdout)
-            .lines()
-            .map_while(Result::ok)
-            .filter_map(|line| line.strip_prefix('n').map(str::to_owned))
-            .collect()
-    });
-    let _ = lsof.wait();
-    names
+    String::from_utf8_lossy(&lsof.stdout)
+        .lines()
+        .filter_map(|line| line.strip_prefix('n').map(str::to_owned))
+        .collect()
 }

@@ -402,15 +402,9 @@ fn write_generated(
         return Ok(());
     }
     if let Some(directory) = path.parent() {
-        std::fs::create_dir_all(directory).map_err(|source| Error::Io {
-            action: format!("create {}", directory.display()),
-            source,
-        })?;
+        files::create_dir(directory)?;
     }
-    std::fs::write(&path, contents).map_err(|source| Error::Io {
-        action: format!("write {}", path.display()),
-        source,
-    })?;
+    files::write(&path, contents)?;
     eprintln!("wrote {file}");
     Ok(())
 }

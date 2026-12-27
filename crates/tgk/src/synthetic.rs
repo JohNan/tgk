@@ -506,8 +506,6 @@ fn page(x: u32, y: u32) -> [u8; 4] {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::mpsc;
-
     use tgk_core::Region;
 
     use super::*;
@@ -588,8 +586,7 @@ mod tests {
     #[test]
     fn frames_arrive_at_the_rate_and_pause() {
         let (mut renderer, control) = SyntheticRenderer::new(Workload::Partial);
-        let (events, received) = mpsc::sync_channel(64);
-        let sink = EventSink::new(move |event| events.send(event).is_ok());
+        let (sink, received) = EventSink::channel(64);
         let viewport = Viewport::new(PixelSize::new(64, 48)).with_max_fps(200.0);
         renderer.start(viewport, sink).unwrap();
         let first = received.recv_timeout(Duration::from_secs(5)).unwrap();

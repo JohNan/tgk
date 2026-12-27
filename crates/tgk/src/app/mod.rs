@@ -756,7 +756,7 @@ impl App {
         if self.interactive {
             return Ok(());
         }
-        let capabilities = self.capabilities().clone();
+        let capabilities = self.capabilities();
         let mut modes = Vec::new();
         if self.options.mouse {
             modes.push(Mode::Mouse {
@@ -886,7 +886,7 @@ impl App {
         if self.alternate {
             return Ok(());
         }
-        let capabilities = self.capabilities().clone();
+        let capabilities = self.capabilities();
         let mut modes = vec![Mode::AlternateScreen, Mode::HiddenCursor];
         // Keyboard flags are tracked per screen buffer, so push them after switching.
         if capabilities.keyboard.is_some() {
@@ -1421,10 +1421,7 @@ impl App {
     }
 
     fn renderer_mut(&mut self, id: SurfaceId) -> Option<&mut Box<dyn Renderer>> {
-        self.surfaces
-            .iter_mut()
-            .find(|surface| surface.id == id)
-            .and_then(|surface| surface.renderer.as_mut())
+        self.surface_mut(id).ok()?.renderer.as_mut()
     }
 
     fn surface_mut(&mut self, id: SurfaceId) -> Result<&mut Surface, AppError> {
@@ -1857,9 +1854,8 @@ impl App {
             EngineEvent::Renderer(id, generation, event) => {
                 // Drop stale events from renderers that have already been replaced.
                 if self
-                    .surfaces
-                    .iter()
-                    .any(|surface| surface.id == id && surface.renderer_generation == generation)
+                    .surface(id)
+                    .is_some_and(|surface| surface.renderer_generation == generation)
                 {
                     self.handle_renderer(id, event);
                 }

@@ -176,13 +176,9 @@ impl Router {
 
     /// Surface `id` is gone: nothing more goes to it.
     pub(crate) fn remove(&mut self, id: SurfaceId) {
+        self.forget_held(id);
         if self.focus == Some(id) {
             self.focus = None;
-            self.down.clear();
-        }
-        if self.capture == Some(Capture::Surface(id)) {
-            self.capture = None;
-            self.buttons = Buttons::NONE;
         }
         if self.hover == Some(id) {
             self.hover = None;

@@ -47,8 +47,6 @@ pub(crate) struct State {
     pub(crate) sink: Option<EventSink>,
     /// Page messages queued before `Renderer::start` creates the view.
     pub(crate) held: Option<Vec<ToHost>>,
-    /// Active frame rings; older rings stay around until `RingMapped` confirms the host switched.
-    pub(crate) rings: Vec<Ring>,
     pub(crate) ended: Option<Arc<LadybirdError>>,
     pub(crate) hello: Option<protocol::Hello>,
     decodes: HashMap<u32, Decode>,
@@ -58,6 +56,9 @@ pub(crate) struct State {
 #[derive(Debug)]
 pub(crate) struct Shared {
     state: Mutex<State>,
+    /// Active frame rings; older rings stay around until `RingMapped` confirms the host switched.
+    /// Locked separately from `state` so copying a frame never delays messages to the host.
+    rings: Mutex<Vec<Ring>>,
     /// Notified when hello arrives, an image decode finishes, or the session ends.
     changed: Condvar,
 }
@@ -65,6 +66,10 @@ pub(crate) struct Shared {
 impl Shared {
     pub(crate) fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn rings(&self) -> MutexGuard<'_, Vec<Ring>> {
+        self.rings.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Sends `message` to the host, or buffers it in `held` if the view has not been started yet.
@@ -98,12 +103,12 @@ impl Session {
             state: Mutex::new(State {
                 sink: None,
                 held: Some(Vec::new()),
-                rings: Vec::new(),
                 ended: None,
                 hello: None,
                 decodes: HashMap::new(),
                 next_request: 1,
             }),
+            rings: Mutex::new(Vec::new()),
             changed: Condvar::new(),
         });
         let reader_shared = Arc::clone(&shared);
@@ -111,7 +116,7 @@ impl Session {
         let connection = Connection::spawn(path, options, move |outgoing| {
             let mut reader = Reader {
                 shared: reader_shared,
-                outgoing: Some(outgoing),
+                outgoing,
                 mirror: Mirror::new(),
                 damage: Vec::new(),
                 path: reader_path,
@@ -215,9 +220,8 @@ pub(crate) fn clone_error(error: &LadybirdError) -> LadybirdError {
 }
 
 fn in_ring<T>(shared: &Shared, generation: u32, copy: impl FnOnce(&Ring) -> T) -> Option<T> {
-    let state = shared.lock();
-    state
-        .rings
+    shared
+        .rings()
         .iter()
         .find(|ring| ring.generation() == generation)
         .map(copy)
@@ -225,7 +229,7 @@ fn in_ring<T>(shared: &Shared, generation: u32, copy: impl FnOnce(&Ring) -> T) -
 
 struct Reader {
     shared: Arc<Shared>,
-    outgoing: Option<Sender<Outgoing>>,
+    outgoing: Sender<Outgoing>,
     mirror: Mirror,
     damage: Vec<PixelRect>,
     path: std::path::PathBuf,
@@ -249,7 +253,6 @@ impl Reader {
     }
 
     fn end(&mut self, error: Option<LadybirdError>) {
-        self.outgoing = None;
         let error = Arc::new(error.unwrap_or(LadybirdError::Stopped));
         let sink = {
             let mut state = self.shared.lock();
@@ -298,9 +301,8 @@ impl Reader {
                 self.shared.changed.notify_all();
             }
             FromHost::RingMapped(mapped) => {
-                let mut state = self.shared.lock();
-                let Some(index) = state
-                    .rings
+                let mut rings = self.shared.rings();
+                let Some(index) = rings
                     .iter()
                     .position(|ring| ring.generation() == mapped.generation)
                 else {
@@ -310,8 +312,8 @@ impl Reader {
                     )));
                 };
                 // Drop superseded rings; the host will not write to them again.
-                state.rings.drain(..index);
-                state.rings[0].unlink();
+                rings.drain(..index);
+                rings[0].unlink();
             }
             FromHost::Frame(frame) => self.frame(&frame)?,
             // Loading state is driven by `LoadingChanged`, which also covers stopped/canceled loads.
@@ -408,9 +410,7 @@ impl Reader {
     }
 
     fn release(&self, generation: u32, slot: u32) {
-        if let Some(outgoing) = &self.outgoing {
-            let _ = outgoing.send(Outgoing::Release { generation, slot });
-        }
+        let _ = self.outgoing.send(Outgoing::Release { generation, slot });
     }
 
     fn picture(&self, picture: &protocol::Picture) -> Result<Option<FrameHandle>, LadybirdError> {

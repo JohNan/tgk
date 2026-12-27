@@ -242,13 +242,13 @@ impl View {
 pub(crate) struct History(Vec<Json>);
 
 impl History {
-    pub(crate) fn push(&mut self, update: Json) {
-        if let Some((series, data)) = appended(&update)
+    pub(crate) fn push(&mut self, mut update: Json) {
+        if let Some((series, data)) = appended_mut(&mut update)
             && let Some(last) = self.0.last_mut()
             && let Some((last_series, last_data)) = appended_mut(last)
             && last_series == series
         {
-            last_data.extend_from_slice(data);
+            last_data.append(data);
             return;
         }
         self.0.push(update);
@@ -508,7 +508,6 @@ mod tests {
             background: Rgba8::opaque(0x28, 0x2c, 0x34),
             foreground: Rgba8::WHITE,
             source: super::super::colors::Source::Guess,
-            follows_appearance: false,
         };
         let page = themed_document(
             "<html><HEAD><title>t</title></head><body>x</body></html>",

@@ -76,11 +76,11 @@ const COPIES: u32 = 8;
 pub(crate) fn run(
     tty: &Tty,
     timeout: Duration,
+    environment: Environment,
     decoder: &mut Decoder,
 ) -> (Capabilities, Vec<TermEvent>) {
     let base = base_id();
     let objects = Objects::create();
-    let environment = Environment::current();
     let mut batch = Vec::with_capacity(1024);
     write_queries(&mut batch, base, &objects);
 
@@ -303,11 +303,7 @@ impl Objects {
 /// Creates a 3-byte zero-filled shared-memory object (one black RGB pixel) with a unique name
 /// within macOS's 31-byte `shm_open` limit.
 fn create_shared_memory(random: u64) -> io::Result<String> {
-    let name = format!(
-        "/tgk{}{}",
-        base36(u64::from(std::process::id())),
-        base36(random)
-    );
+    let name = format!("/tgk{:x}{random:x}", std::process::id());
     let fd = shm::open(
         name.as_str(),
         shm::OFlags::CREATE | shm::OFlags::EXCL | shm::OFlags::RDWR,
@@ -322,9 +318,8 @@ fn create_shared_memory(random: u64) -> io::Result<String> {
 
 fn create_files(random: u64) -> io::Result<Files> {
     let directory = std::env::temp_dir().join(format!(
-        "tgk-{}-{}-{TEMPORARY_FILE_MARKER}",
-        std::process::id(),
-        base36(random)
+        "tgk-{}-{random:x}-{TEMPORARY_FILE_MARKER}",
+        std::process::id()
     ));
     DirBuilder::new().mode(0o700).create(&directory)?;
     let files = Files {
@@ -348,21 +343,6 @@ fn write_pixel(path: &Path) -> io::Result<()> {
         .mode(0o600)
         .open(path)?
         .write_all(&PIXEL)
-}
-
-/// `value` in base 36, lower case.
-fn base36(mut value: u64) -> String {
-    const DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
-    let mut digits = Vec::new();
-    loop {
-        digits.push(DIGITS[usize::try_from(value % 36).unwrap_or(0)]);
-        value /= 36;
-        if value == 0 {
-            break;
-        }
-    }
-    digits.reverse();
-    String::from_utf8(digits).unwrap_or_default()
 }
 
 /// The answers collected so far.
@@ -659,13 +639,9 @@ mod tests {
     }
 
     #[test]
-    fn base_36() {
-        assert_eq!(base36(0), "0");
-        assert_eq!(base36(35), "z");
-        assert_eq!(base36(36), "10");
-        assert_eq!(base36(u64::MAX), "3w5e11264sgsf");
+    fn shared_memory_names_fit_macos() {
         // The longest shared-memory name fits macOS's limit of 31 bytes with a margin.
-        let longest = format!("/tgk{}{}", base36(u64::from(u32::MAX)), base36(u64::MAX));
+        let longest = format!("/tgk{:x}{:x}", u32::MAX, u64::MAX);
         assert!(longest.len() <= 30, "{longest}");
     }
 

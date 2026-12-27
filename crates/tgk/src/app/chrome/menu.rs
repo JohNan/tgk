@@ -130,24 +130,18 @@ impl MenuBox {
 
     /// Advances up to `steps` enabled choices from `from` in the given direction.
     fn step(&self, from: Option<usize>, forward: bool, steps: usize) -> Option<usize> {
+        let selectable = |&line: &usize| self.choice_at(line).is_some();
         let mut at = from;
         for _ in 0..steps {
-            let next = match at {
-                None if forward => {
-                    (0..self.lines.len()).find(|&line| self.choice_at(line).is_some())
-                }
-                None => (0..self.lines.len())
-                    .rev()
-                    .find(|&line| self.choice_at(line).is_some()),
-                Some(line) if forward => {
-                    (line + 1..self.lines.len()).find(|&line| self.choice_at(line).is_some())
-                }
-                Some(line) => (0..line).rev().find(|&line| self.choice_at(line).is_some()),
+            let next = if forward {
+                (at.map_or(0, |line| line + 1)..self.lines.len()).find(selectable)
+            } else {
+                (0..at.unwrap_or(self.lines.len())).rfind(selectable)
             };
-            match next {
-                Some(next) => at = Some(next),
-                None => break,
-            }
+            let Some(next) = next else {
+                break;
+            };
+            at = Some(next);
         }
         at
     }

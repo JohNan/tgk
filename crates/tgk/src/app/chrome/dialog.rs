@@ -41,8 +41,6 @@ pub(crate) struct DialogBox {
     cancel_focused: bool,
     /// Last rendered button rectangles (`[OK, Cancel]`) for pointer hit-testing.
     buttons: [Option<CellRect>; 2],
-    /// Last rendered outer box rectangle.
-    area: Option<CellRect>,
 }
 
 impl DialogBox {
@@ -58,7 +56,6 @@ impl DialogBox {
             field,
             cancel_focused: false,
             buttons: [None, None],
-            area: None,
         }
     }
 
@@ -147,7 +144,7 @@ impl DialogBox {
             MAX_TEXT_COLS,
         );
         if text_cols == 0 || grid.rows < 5 {
-            self.area = None;
+            self.buttons = [None, None];
             return;
         }
         let ok = " OK ";
@@ -219,7 +216,6 @@ impl DialogBox {
             self.buttons[index] = Some(CellRect::new(CellPos::new(x, y), GridSize::new(width, 1)));
             x += width + 2;
         }
-        self.area = Some(area);
     }
 }
 
@@ -390,13 +386,8 @@ mod tests {
         );
         let screen = CellRect::new(CellPos::new(0, 0), GridSize::new(80, 23));
         confirm.draw(&mut layer, screen, grid, &palette);
-        let area = confirm.area.unwrap();
-        assert_eq!((area.cols, area.rows), (42, 7));
-        assert_eq!((area.col, area.row), (19, 8));
-        assert_eq!(
-            layer.cell(area.col, area.row).map(|cell| cell.ch),
-            Some('╭')
-        );
+        let corner = |col, row| layer.cell(col, row).map(|cell| cell.ch);
+        assert_eq!((corner(19, 8), corner(60, 14)), (Some('╭'), Some('╯')));
         let ok = confirm.buttons[0].unwrap();
         let cancel = confirm.buttons[1].unwrap();
         assert_eq!(
@@ -407,10 +398,7 @@ mod tests {
             confirm.press(CellPos::new(ok.col, ok.row)),
             Some(DialogAnswer::Accept(String::new()))
         );
-        assert_eq!(
-            confirm.press(CellPos::new(area.col + 1, area.row + 1)),
-            None
-        );
+        assert_eq!(confirm.press(CellPos::new(20, 9)), None);
         let row: String = (ok.col..cancel.col + cancel.cols)
             .map(|col| layer.cell(col, ok.row).map_or('?', |cell| cell.ch))
             .collect();

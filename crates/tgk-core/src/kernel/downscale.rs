@@ -8,6 +8,9 @@ use crate::pixel::PixelFormat;
 /// Fixed-point weight sum per output pixel along each axis (`1.0` in 12-bit fixed point).
 const ONE: u32 = 1 << 12;
 
+/// Minimum source pixels per thread when downscaling (~512K pixels).
+const BAND_PIXELS: u64 = 1 << 19;
+
 /// Reusable area-averaging downscaler for straight-alpha RGBA8 images.
 ///
 /// Each output pixel averages the source pixels it covers, weighted by overlap area. Exact 2×,
@@ -21,7 +24,7 @@ const ONE: u32 = 1 << 12;
 /// conversion pass.
 ///
 /// Filter tables and scratch rows are allocated once on construction and reused across frames.
-/// Large frames can be downscaled in parallel with [`Downscaler::run_in_bands`].
+/// Large frames are downscaled on several threads at once.
 ///
 /// ```
 /// use tgk_core::kernel::Downscaler;
@@ -207,13 +210,14 @@ impl Downscaler {
     /// Downscales tightly packed straight-alpha RGBA8 pixels from `src` into `dst` in `format`.
     ///
     /// Set `opaque` to `true` when every source pixel has `alpha == 255` to take a faster path
-    /// that skips alpha weighting and emits opaque output.
+    /// that skips alpha weighting and emits opaque output. Large images are split across threads.
     ///
     /// # Panics
     ///
     /// Panics if `src` or `dst` does not match the configured dimensions and pixel format.
     pub fn run(&mut self, src: &[u8], dst: &mut [u8], format: PixelFormat, opaque: bool) {
-        self.run_in_bands(src, dst, format, opaque, 1);
+        let bands = crate::parallel::share(self.plan.src.area(), BAND_PIXELS);
+        self.run_in_bands(src, dst, format, opaque, bands);
     }
 
     /// Like [`Downscaler::run`], but splits output rows across up to `bands` parallel threads.

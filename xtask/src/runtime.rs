@@ -13,7 +13,7 @@ mod linux;
 mod macos;
 
 use self::contents::digest_line;
-pub(crate) use self::contents::{Tools, digest_path, read_digest_file, unpack};
+pub(crate) use self::contents::{digest_path, read_digest_file, sha256, unpack};
 #[cfg(test)]
 pub(crate) use self::macos::IDENTIFIER as BUNDLE_IDENTIFIER;
 pub(crate) use self::macos::{codesign_step, notarize};
@@ -214,7 +214,7 @@ pub(crate) fn run(options: &Options) -> Result<(), Error> {
     )?;
     check_nothing_of_this_machine(&paths.root, &dependencies, platform)?;
     // Scan before `normalize` — the manifest only records contents, symlinks, and executable bits.
-    manifest.files = contents::scan(&paths.root, &Tools::default())?;
+    manifest.files = contents::scan(&paths.root)?;
     let json = manifest
         .to_json()
         .ok_or_else(|| Error::Runtime("runtime contains non-UTF-8 paths".to_owned()))?;
@@ -1056,7 +1056,7 @@ pub(crate) fn pack(directory: &Path, archive: &Path, platform: Platform) -> Resu
 }
 
 pub(crate) fn write_digest(file: &Path) -> Result<String, Error> {
-    let digest = Tools::default().sha256(file)?;
+    let digest = sha256(file)?;
     let name = file.file_name().unwrap_or_default().to_string_lossy();
     files::write(&digest_path(file), digest_line(&digest, &name))?;
     Ok(digest)
@@ -1111,7 +1111,7 @@ fn check(
     let directory = output.join("check");
     files::fresh(&directory)?;
     eprintln!("==> unpacking {}", archive.display());
-    let unpacked = unpack(archive, &directory, &Tools::default())?;
+    let unpacked = unpack(archive, &directory)?;
     if unpacked.manifest != *manifest {
         return Err(Error::Runtime(format!(
             "{} manifest does not match built runtime {}",

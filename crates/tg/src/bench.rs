@@ -7,7 +7,6 @@
 mod cpu;
 
 use std::fmt::Write as _;
-use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -137,10 +136,7 @@ pub(crate) fn run(bench: &Bench, global: &GlobalOptions) -> Result<(), Error> {
     } else {
         text_report(&setting, &runs)
     };
-    io::stdout()
-        .lock()
-        .write_all(report.as_bytes())
-        .map_err(Error::Output)
+    crate::print(&report)
 }
 
 fn probe(options: Options) -> Result<(Capabilities, f64), Error> {

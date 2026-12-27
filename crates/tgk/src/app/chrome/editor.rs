@@ -309,7 +309,7 @@ impl LineEditor {
                 // Clamp clicks past the end to the last character.
                 let pressed = self.char_at(cells).min(self.len().saturating_sub(1));
                 let kind = self.is_word(pressed);
-                let mut start = pressed.min(self.len());
+                let mut start = pressed;
                 while start > 0 && self.is_word(start - 1) == kind {
                     start -= 1;
                 }
