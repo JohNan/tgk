@@ -234,12 +234,10 @@ pub(crate) fn terminal_colors(appearance: Option<ColorScheme>) -> Option<Termina
         }
         Terminal::Cmux => {
             let bundle = environment.cmux_bundle();
-            Some(cmux(appearance, environment, |key| {
-                user_default(bundle, key)
-            }))
+            cmux(appearance, environment, |key| user_default(bundle, key))
         }
-        Terminal::Ghostty => Some(ghostty(appearance, environment)),
-        Terminal::Kitty => Some(kitty(environment)),
+        Terminal::Ghostty => ghostty(appearance, environment),
+        Terminal::Kitty => kitty(environment),
         Terminal::Other => None,
     }
 }
@@ -251,6 +249,8 @@ struct Settings {
     theme: Option<String>,
     /// True if the config sets any terminal color (including palette, cursor, or selection).
     colored: bool,
+    /// True if the config sets a background color that `config_color` couldn't parse.
+    unread: bool,
 }
 
 fn ghostty_files(environment: &Environment) -> Vec<PathBuf> {
@@ -267,15 +267,25 @@ fn ghostty_files(environment: &Environment) -> Vec<PathBuf> {
     files
 }
 
+/// Loads `files` in Ghostty's order: files named by `config-file` are loaded after all the files
+/// that name them so they win, and each is loaded once.
 fn ghostty_settings(files: &[PathBuf]) -> Settings {
     let mut settings = Settings::default();
+    let mut named = Vec::new();
     for file in files {
-        read_config(file, &mut settings, ConfigSyntax::Ghostty, 0);
+        named.extend(read_config(file, &mut settings, ConfigSyntax::Ghostty, 0));
+    }
+    let mut next = 0;
+    while let Some(file) = named.get(next).cloned() {
+        if !named[..next].contains(&file) {
+            named.extend(read_config(&file, &mut settings, ConfigSyntax::Ghostty, 0));
+        }
+        next += 1;
     }
     settings
 }
 
-fn ghostty(appearance: Option<ColorScheme>, environment: &Environment) -> TerminalColors {
+fn ghostty(appearance: Option<ColorScheme>, environment: &Environment) -> Option<TerminalColors> {
     let settings = ghostty_settings(&ghostty_files(environment));
     ghostty_colors(&settings, appearance, environment, Source::Ghostty)
 }
@@ -285,13 +295,16 @@ fn ghostty_colors(
     appearance: Option<ColorScheme>,
     environment: &Environment,
     source: Source,
-) -> TerminalColors {
+) -> Option<TerminalColors> {
     let theme = settings
         .theme
         .as_deref()
         .and_then(|theme| ghostty_theme_colors(pick_theme(theme, appearance), environment))
         .unwrap_or_default();
-    TerminalColors {
+    if settings.unread || (settings.background.is_none() && theme.unread) {
+        return None;
+    }
+    Some(TerminalColors {
         // Fallback to Ghostty's built-in defaults.
         background: settings
             .background
@@ -302,7 +315,7 @@ fn ghostty_colors(
             .or(theme.foreground)
             .unwrap_or(Rgba8::WHITE),
         source,
-    }
+    })
 }
 
 fn ghostty_theme_colors(name: &str, environment: &Environment) -> Option<Settings> {
@@ -362,7 +375,7 @@ fn cmux(
     appearance: Option<ColorScheme>,
     environment: &Environment,
     setting: impl Fn(&str) -> Option<String>,
-) -> TerminalColors {
+) -> Option<TerminalColors> {
     let fixed = setting("appearanceMode").as_deref().and_then(parse_scheme);
     let appearance = fixed.or(appearance);
     let mut files = ghostty_files(environment);
@@ -387,11 +400,11 @@ fn cmux(
         ),
     };
     let theme = ghostty_theme_colors(name, environment).unwrap_or_default();
-    TerminalColors {
+    Some(TerminalColors {
         background: theme.background.unwrap_or(background),
         foreground: theme.foreground.unwrap_or(foreground),
         source: Source::Cmux,
-    }
+    })
 }
 
 fn cmux_config(environment: &Environment) -> Option<PathBuf> {
@@ -486,7 +499,7 @@ fn read_json(file: &Path) -> Option<Json> {
     Json::parse(&std::fs::read_to_string(file).ok()?).ok()
 }
 
-fn kitty(environment: &Environment) -> TerminalColors {
+fn kitty(environment: &Environment) -> Option<TerminalColors> {
     let mut settings = Settings::default();
     let file = environment
         .kitty_config
@@ -496,13 +509,16 @@ fn kitty(environment: &Environment) -> TerminalColors {
     if let Some(file) = file {
         read_config(&file, &mut settings, ConfigSyntax::Kitty, 0);
     }
-    TerminalColors {
+    if settings.unread {
+        return None;
+    }
+    Some(TerminalColors {
         background: settings.background.unwrap_or(Rgba8::BLACK),
         foreground: settings
             .foreground
             .unwrap_or(Rgba8::opaque(0xdd, 0xdd, 0xdd)),
         source: Source::Kitty,
-    }
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -511,12 +527,20 @@ enum ConfigSyntax {
     Kitty,
 }
 
-fn read_config(file: &Path, settings: &mut Settings, syntax: ConfigSyntax, depth: u8) {
+/// Reads `file` into `settings`, following kitty's `include` in place and returning any paths
+/// named by Ghostty's `config-file`.
+fn read_config(
+    file: &Path,
+    settings: &mut Settings,
+    syntax: ConfigSyntax,
+    depth: u8,
+) -> Vec<PathBuf> {
+    let mut named = Vec::new();
     if depth > MAX_INCLUDE_DEPTH {
-        return;
+        return named;
     }
     let Ok(text) = std::fs::read_to_string(file) else {
-        return;
+        return named;
     };
     let directory = file.parent().unwrap_or(Path::new("/"));
     for line in text.lines() {
@@ -537,13 +561,12 @@ fn read_config(file: &Path, settings: &mut Settings, syntax: ConfigSyntax, depth
         match (syntax, key) {
             (_, "background") => {
                 settings.colored = true;
-                if let Ok(color) = parse_color(value) {
-                    settings.background = Some(color);
-                }
+                settings.background = config_color(value);
+                settings.unread = settings.background.is_none();
             }
             (_, "foreground") => {
                 settings.colored = true;
-                if let Ok(color) = parse_color(value) {
+                if let Some(color) = config_color(value) {
                     settings.foreground = Some(color);
                 }
             }
@@ -557,18 +580,57 @@ fn read_config(file: &Path, settings: &mut Settings, syntax: ConfigSyntax, depth
                 | "selection-foreground",
             ) => settings.colored = true,
             (ConfigSyntax::Ghostty, "theme") => settings.theme = Some(value.to_owned()),
-            (ConfigSyntax::Ghostty, "config-file") | (ConfigSyntax::Kitty, "include") => {
-                let path = value.trim_start_matches('?');
-                read_config(
-                    &directory.join(expand_home(path)),
-                    settings,
-                    syntax,
-                    depth + 1,
-                );
+            (ConfigSyntax::Ghostty, "config-file") => {
+                // A leading `?` marks a file that may be missing.
+                let path = unquote(value.strip_prefix('?').unwrap_or(value));
+                if !path.is_empty() {
+                    named.push(directory.join(expand_home(path)));
+                }
+            }
+            (ConfigSyntax::Kitty, "include") => {
+                let path = directory.join(expand_home(value));
+                read_config(&path, settings, syntax, depth + 1);
             }
             _ => {}
         }
     }
+    named
+}
+
+/// Parses colors accepted by Ghostty and kitty: hex with 1 to 4 digits per channel, `rgb:R/G/B`,
+/// and only the names `black` and `white` (not other X11 names).
+fn config_color(text: &str) -> Option<Rgba8> {
+    let text = text.trim();
+    if text.eq_ignore_ascii_case("black") {
+        return Some(Rgba8::BLACK);
+    }
+    if text.eq_ignore_ascii_case("white") {
+        return Some(Rgba8::WHITE);
+    }
+    let channels: Vec<&str> = if let Some(channels) = text.strip_prefix("rgb:") {
+        channels.split('/').collect()
+    } else {
+        let hex = text.strip_prefix('#').unwrap_or(text);
+        let digits = hex.len() / 3;
+        (0..3)
+            .map(|channel| hex.get(channel * digits..(channel + 1) * digits))
+            .collect::<Option<_>>()
+            .filter(|_| hex.len() == digits * 3)?
+    };
+    let channel = |digits: &str| {
+        if !(1..=4).contains(&digits.len())
+            || !digits.bytes().all(|digit| digit.is_ascii_hexdigit())
+        {
+            return None;
+        }
+        let value = u32::from_str_radix(digits, 16).ok()?;
+        let most = (1 << (4 * digits.len())) - 1;
+        u8::try_from((value * 255 + most / 2) / most).ok()
+    };
+    let [r, g, b] = channels[..] else {
+        return None;
+    };
+    Some(Rgba8::opaque(channel(r)?, channel(g)?, channel(b)?))
 }
 
 fn unquote(value: &str) -> &str {
@@ -628,7 +690,7 @@ mod tests {
     #[test]
     fn ghostty_without_configuration_has_its_own_colors() {
         let scratch = Scratch::new("ghostty-bare");
-        let colors = ghostty(Some(ColorScheme::Dark), &ghostty_environment(&scratch));
+        let colors = ghostty(Some(ColorScheme::Dark), &ghostty_environment(&scratch)).unwrap();
         assert_eq!(colors.background, Rgba8::opaque(0x28, 0x2c, 0x34));
         assert_eq!(colors.source, Source::Ghostty);
     }
@@ -646,20 +708,23 @@ mod tests {
             "# colors\ntheme = \"light:Paper,dark:Ink\"\nconfig-file = ?more\n",
         );
         let environment = ghostty_environment(&scratch);
-        let light = ghostty(Some(ColorScheme::Light), &environment);
+        let light = ghostty(Some(ColorScheme::Light), &environment).unwrap();
         assert_eq!(light.background, Rgba8::opaque(0xfb, 0xfa, 0xf7));
         assert_eq!(light.foreground, Rgba8::opaque(0x1f, 0x23, 0x28));
-        let dark = ghostty(Some(ColorScheme::Dark), &environment);
+        let dark = ghostty(Some(ColorScheme::Dark), &environment).unwrap();
         assert_eq!(dark.background, Rgba8::opaque(0x10, 0x10, 0x10));
         scratch.write("config/ghostty/more", "background = #123456\n");
-        let set = ghostty(Some(ColorScheme::Dark), &environment);
+        let set = ghostty(Some(ColorScheme::Dark), &environment).unwrap();
         assert_eq!(set.background, Rgba8::opaque(0x12, 0x34, 0x56));
-        // macOS Application Support config overrides XDG config.
+        // macOS Application Support config overrides XDG config, though not the files it names.
         scratch.write(
             "home/Library/Application Support/com.mitchellh.ghostty/config.ghostty",
             "background = 654321\n",
         );
-        let last = ghostty(Some(ColorScheme::Dark), &environment);
+        let named = ghostty(Some(ColorScheme::Dark), &environment).unwrap();
+        assert_eq!(named.background, set.background);
+        scratch.write("config/ghostty/more", "");
+        let last = ghostty(Some(ColorScheme::Dark), &environment).unwrap();
         assert_eq!(last.background, Rgba8::opaque(0x65, 0x43, 0x21));
     }
 
@@ -675,6 +740,66 @@ mod tests {
     }
 
     #[test]
+    fn files_named_in_a_ghostty_configuration_go_over_it() {
+        let scratch = Scratch::new("ghostty-files");
+        let environment = ghostty_environment(&scratch);
+        let background = || ghostty(None, &environment).unwrap().background;
+        scratch.write(
+            "config/ghostty/config",
+            "config-file = one\nconfig-file = ?\"two\"\nbackground = 000000\n",
+        );
+        scratch.write(
+            "config/ghostty/one",
+            "background = 111111\nconfig-file = three\n",
+        );
+        assert_eq!(background(), Rgba8::opaque(0x11, 0x11, 0x11));
+        scratch.write("config/ghostty/two", "background = 222222\n");
+        assert_eq!(background(), Rgba8::opaque(0x22, 0x22, 0x22));
+        // Nested `config-file` entries load after their parents, and each file is loaded once.
+        scratch.write(
+            "config/ghostty/three",
+            "background = 333333\nconfig-file = one\n",
+        );
+        assert_eq!(background(), Rgba8::opaque(0x33, 0x33, 0x33));
+    }
+
+    #[test]
+    fn colors_are_read_in_the_forms_terminals_take() {
+        for (text, color) in [
+            ("#fff", Some(Rgba8::WHITE)),
+            ("1a2", Some(Rgba8::opaque(0x11, 0xaa, 0x22))),
+            ("#102030", Some(Rgba8::opaque(0x10, 0x20, 0x30))),
+            ("#100200300", Some(Rgba8::opaque(0x10, 0x20, 0x30))),
+            ("#100020003000", Some(Rgba8::opaque(0x10, 0x20, 0x30))),
+            ("rgb:ff/80/0", Some(Rgba8::opaque(0xff, 0x80, 0))),
+            ("Black", Some(Rgba8::BLACK)),
+            ("white", Some(Rgba8::WHITE)),
+            ("papayawhip", None),
+            ("#ffff", None),
+            ("#éé", None),
+            ("", None),
+        ] {
+            assert_eq!(config_color(text), color, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_background_that_cannot_be_read_is_not_guessed_at() {
+        let scratch = Scratch::new("unread");
+        scratch.write("kitty/kitty.conf", "background papayawhip\n");
+        let environment = Environment {
+            kitty_config: Some(scratch.0.join("kitty")),
+            ..Environment::default()
+        };
+        assert_eq!(kitty(&environment), None);
+        scratch.write(
+            "kitty/kitty.conf",
+            "background papayawhip\nbackground #fff\n",
+        );
+        assert_eq!(kitty(&environment).unwrap().background, Rgba8::WHITE);
+    }
+
+    #[test]
     fn kitty_reads_its_configuration_and_includes() {
         let scratch = Scratch::new("kitty");
         scratch.write("kitty/theme.conf", "background #fafafa\n");
@@ -684,7 +809,7 @@ mod tests {
             terminal: Terminal::Kitty,
             ..Environment::default()
         };
-        let colors = kitty(&environment);
+        let colors = kitty(&environment).unwrap();
         assert_eq!(colors.background, Rgba8::opaque(0xfa, 0xfa, 0xfa));
         assert_eq!(colors.source, Source::Kitty);
     }
@@ -731,17 +856,19 @@ mod tests {
             Some(ColorScheme::Light),
             &environment,
             cmux_settings(FOLLOWING),
-        );
+        )
+        .unwrap();
         assert_eq!(light.background, Rgba8::opaque(0xfe, 0xff, 0xff));
         assert_eq!(light.foreground, Rgba8::BLACK);
         assert_eq!(light.source, Source::Cmux);
-        let dark = cmux(Some(ColorScheme::Light), &environment, cmux_settings(DARK));
+        let dark = cmux(Some(ColorScheme::Light), &environment, cmux_settings(DARK)).unwrap();
         assert_eq!(dark.background, Rgba8::opaque(0x1e, 0x1e, 0x1e));
         let bare = cmux(
             Some(ColorScheme::Light),
             &ghostty_environment(&scratch),
             cmux_settings(&[]),
-        );
+        )
+        .unwrap();
         assert_eq!(bare.background, Rgba8::opaque(0xfe, 0xff, 0xff));
     }
 
@@ -753,14 +880,16 @@ mod tests {
             Some(ColorScheme::Light),
             &environment,
             cmux_settings(&[("terminal.adaptiveDefaultTheme", "0")]),
-        );
+        )
+        .unwrap();
         assert_eq!(off.background, Rgba8::opaque(0x28, 0x2c, 0x34));
         // Any color directive disables cmux's adaptive default theme without querying it.
         scratch.write("config/ghostty/config", "palette = 0=#000000\n");
         let palette = cmux(Some(ColorScheme::Light), &environment, |name: &str| {
             assert_eq!(name, "appearanceMode");
             None
-        });
+        })
+        .unwrap();
         assert_eq!(palette.background, Rgba8::opaque(0x28, 0x2c, 0x34));
         scratch.write("config/ghostty/config", "");
         scratch.write(
@@ -779,22 +908,23 @@ mod tests {
             Some(ColorScheme::Light),
             &environment,
             cmux_settings(FOLLOWING),
-        );
+        )
+        .unwrap();
         assert_eq!(light.background, Rgba8::opaque(0xef, 0xf1, 0xf5));
-        let fixed = cmux(Some(ColorScheme::Light), &environment, cmux_settings(DARK));
+        let fixed = cmux(Some(ColorScheme::Light), &environment, cmux_settings(DARK)).unwrap();
         assert_eq!(fixed.background, Rgba8::opaque(0x1e, 0x1e, 0x2e));
         // Nightly builds fall back to the release cmux config until they have their own.
         let nightly = Environment {
             cmux_bundle: Some(format!("{CMUX_BUNDLE}.nightly")),
             ..cmux_environment(&scratch)
         };
-        let released = cmux(Some(ColorScheme::Dark), &nightly, cmux_settings(FOLLOWING));
+        let released = cmux(Some(ColorScheme::Dark), &nightly, cmux_settings(FOLLOWING)).unwrap();
         assert_eq!(released.background, Rgba8::opaque(0x1e, 0x1e, 0x2e));
         scratch.write(
             "home/Library/Application Support/com.cmuxterm.app.nightly/config.ghostty",
             "background = #010203\n",
         );
-        let own = cmux(Some(ColorScheme::Dark), &nightly, cmux_settings(FOLLOWING));
+        let own = cmux(Some(ColorScheme::Dark), &nightly, cmux_settings(FOLLOWING)).unwrap();
         assert_eq!(own.background, Rgba8::opaque(0x01, 0x02, 0x03));
     }
 

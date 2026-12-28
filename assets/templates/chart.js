@@ -1,7 +1,7 @@
 // Chart runner for `tg chart`, driven by messages over `window.tgk`:
 //
 //   { option, source, theme, renderer, background, still }
-//       Initializes the chart via charts.js from either a JSON `option` object or a JS `source`
+//       Creates or replaces the chart via charts.js from a JSON `option` object or a JS `source`
 //       snippet that assigns `option` (with `myChart`, `echarts`, and `app` in scope). Emits
 //       `{ drawn: true }` after the first frame, calls `tgk.rendered()` on ECharts' `finished`
 //       event, and reports failures via `tgk.error`.
@@ -23,6 +23,7 @@
 
     const create = (spec) => {
         appendable = null;
+        chart?.dispose();
         chart = tgkCharts.init(document.getElementById("chart"), spec);
         let option = spec.option;
         if (typeof spec.source === "string") {

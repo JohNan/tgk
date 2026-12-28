@@ -577,13 +577,15 @@ fn a_chart_keeps_what_it_was_changed_by_when_its_colors_change() {
     );
     server.next("rendered");
     // Switching theme redraws the chart and replays previously applied updates.
-    server.send(r##"{"op":"theme","scheme":"light","background":"#fafafa"}"##);
-    server.next("theme");
-    std::thread::sleep(Duration::from_millis(1500));
+    server.send(r##"{"op":"theme","scheme":"light","background":"#fafaf0"}"##);
+    // The snapshot waits for the chart in its new colors.
     server.send(r#"{"op":"snapshot","view":"r1","request":1,"width":400}"#);
     let (pixels, width) = snapshot_pixels(&server.next("snapshot"));
     assert!(
-        pixels.chunks(4).take(16).all(|pixel| pixel[0] > 240),
+        pixels
+            .chunks(4)
+            .take(16)
+            .all(|pixel| pixel[..3] == [250, 250, 240]),
         "drawn anew on the light background"
     );
     assert!(red_at(&pixels, width, width / 10), "the chart's own points");
@@ -591,6 +593,17 @@ fn a_chart_keeps_what_it_was_changed_by_when_its_colors_change() {
         red_at(&pixels, width, width * 9 / 10),
         "the points appended"
     );
+    // Reloading the page redraws the chart with its previous updates.
+    server.send(r#"{"op":"reload","view":"r1"}"#);
+    server.next("drawn");
+    server.send(r#"{"op":"snapshot","view":"r1","request":2,"width":400}"#);
+    let (pixels, width) = snapshot_pixels(&server.next("snapshot"));
+    assert!(red_at(&pixels, width, width * 9 / 10), "after a reload");
+    // A snapshot requested right after an update includes that update.
+    server.send(r##"{"op":"update","view":"r1","update":{"backgroundColor":"#0000ff"}}"##);
+    server.send(r#"{"op":"snapshot","view":"r1","request":3,"width":400}"#);
+    let (pixels, _) = snapshot_pixels(&server.next("snapshot"));
+    assert_eq!(pixels[..3], [0, 0, 255], "the update");
     server.send(r#"{"op":"close","view":"r1"}"#);
     server.next("closed");
     server.finish();

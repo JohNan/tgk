@@ -107,9 +107,9 @@ fn draw_chart(view: &mut View, colors: &Colors, motion: bool) {
     else {
         return;
     };
-    if std::mem::replace(posted, true) {
-        return;
-    }
+    // Post the chart on every load: a load event from the previous page can arrive after the next
+    // load was requested.
+    *posted = true;
     let _ = page.post_message(&chart_message(chart, colors, motion));
     for update in view.history.iter() {
         let _ = page.post_message(&Json::object([("update", update.clone())]));
@@ -392,6 +392,12 @@ impl Server {
             Message::Renderer(slot, event) => {
                 if let Some(view) = self.slots.get(&slot).cloned() {
                     self.renderer_event(&view, event);
+                } else if matches!(event, RendererEvent::Error(_) | RendererEvent::Closed)
+                    && let Some((_, mut spare)) = self.warm.take_if(|(warm, _)| *warm == slot)
+                {
+                    // Drop the dead spare; the next view starts its own process. Restarting spares
+                    // automatically could loop forever.
+                    std::thread::spawn(move || spare.stop());
                 }
             }
             Message::Warm(slot, renderer) => self.warmed(slot, renderer),
@@ -512,6 +518,9 @@ impl Server {
             op @ (ViewOp::Navigate(_) | ViewOp::History(_) | ViewOp::Reload | ViewOp::Stop) => {
                 let view = self.view(id);
                 view.unsettled = Some(Unsettled::Change(now));
+                if op == ViewOp::Reload {
+                    view.expect_chart(now);
+                }
                 if let Some(page) = view.page() {
                     page_op(page, op);
                 }
@@ -1111,7 +1120,10 @@ impl Server {
         if view.snapshots.is_empty() {
             return;
         }
-        let settled = view.settled(now);
+        let settled = match view.unsettled {
+            Some(from) => view.settled_from(from, now),
+            None => view.settled(now),
+        };
         let due: Vec<_> = view
             .snapshots
             .extract_if(.., |&mut (.., at)| {
@@ -1183,12 +1195,11 @@ impl Server {
         for view in self.views.values_mut() {
             view.apply_viewport(ratio, &colors);
             match (&view.spec, &mut view.content) {
-                (Spec::Chart { .. }, Content::Ladybird { page, posted, .. })
+                (Spec::Chart { .. }, Content::Ladybird { page, .. })
                     if changed || motion_changed =>
                 {
-                    *posted = false;
-                    view.drawn = false;
                     let _ = page.load_html(&crate::chart::page(Some(colors.background)));
+                    view.expect_chart(Instant::now());
                 }
                 (Spec::Html { .. } | Spec::Svg { .. }, Content::Ladybird { page, .. })
                     if changed =>
@@ -1251,6 +1262,18 @@ impl View {
     fn command(&mut self, command: Command) {
         if let Content::Ladybird { renderer, .. } = &mut self.content {
             let _ = renderer.command(command);
+        }
+    }
+
+    /// Marks a chart view as reloading so the chart is re-posted once the page finishes loading.
+    fn expect_chart(&mut self, now: Instant) {
+        if let (Spec::Chart { .. }, Content::Ladybird { posted, .. }) =
+            (&self.spec, &mut self.content)
+        {
+            *posted = false;
+            self.drawn = false;
+            self.rendered = false;
+            self.unsettled = Some(Unsettled::Change(now));
         }
     }
 

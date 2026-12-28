@@ -107,7 +107,7 @@
                 afterDrawing = [];
                 waiting.forEach((then) => then());
             });
-            addEventListener("resize", () => chart.resize());
+            addEventListener("resize", () => chart.isDisposed() || chart.resize());
             return chart;
         },
 
