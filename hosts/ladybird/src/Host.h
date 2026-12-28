@@ -117,6 +117,8 @@ private:
     // unsolicited page-originated `reply` messages do not.
     size_t m_replies_owed { 0 };
     Optional<TgkProtocol::DialogKind> m_dialog;
+    // Ladybird's ID for the last menu sent to tgk, answered by `CloseMenu`.
+    u64 m_menu_request { 0 };
     // True after a navigation request until its `on_load_start` fires, so an earlier load (such as
     // the initial blank document) finishing in between is ignored.
     bool m_awaiting_load { true };

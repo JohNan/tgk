@@ -83,16 +83,16 @@ static String limited(StringView text, size_t limit)
     return String::from_wtf8_with_replacement_character(ByteString::formatted("{}…", text.substring_view(0, end)));
 }
 
-static TgkProtocol::ConsoleLevel level_of(JS::ConsoleLogLevel level)
+static TgkProtocol::ConsoleLevel level_of(WebView::ConsoleLogLevel level)
 {
     switch (level) {
-    case JS::ConsoleLogLevel::Debug:
-    case JS::ConsoleLogLevel::Trace:
+    case WebView::ConsoleLogLevel::Debug:
+    case WebView::ConsoleLogLevel::Trace:
         return TgkProtocol::ConsoleLevel::Debug;
-    case JS::ConsoleLogLevel::Warn:
+    case WebView::ConsoleLogLevel::Warn:
         return TgkProtocol::ConsoleLevel::Warning;
-    case JS::ConsoleLogLevel::Assert:
-    case JS::ConsoleLogLevel::Error:
+    case WebView::ConsoleLogLevel::Assert:
+    case WebView::ConsoleLogLevel::Error:
         return TgkProtocol::ConsoleLevel::Error;
     default:
         return TgkProtocol::ConsoleLevel::Info;
@@ -210,7 +210,7 @@ void Host::handle(TgkProtocol::ToHost message)
         [&](TgkProtocol::CloseDialog const& close) { close_dialog(close); },
         [&](TgkProtocol::CloseMenu const& close) {
             if (m_view)
-                m_view->select_dropdown_closed(close.item);
+                m_view->select_dropdown_closed(m_menu_request, close.item);
         },
         [&](TgkProtocol::ReportSelection const&) { report_selection(); },
         [&](TgkProtocol::Reload const&) {
@@ -505,12 +505,20 @@ void Host::forward_requests()
     // Always allow navigation away; tgk has no persistent tabs to protect with beforeunload prompts.
     m_view->on_request_before_unload = [](String const&, Function<void(bool)> on_complete) { on_complete(true); };
 
-    m_view->on_request_select_dropdown = [this](Gfx::IntPoint position, i32 minimum_width, Vector<Web::HTML::SelectItem> items) {
+    m_view->on_request_select_dropdown = [this](u64 request, Gfx::IntRect select, float, Vector<Web::HTML::SelectItem> items) {
+        // tgk's menus take the keyboard, so showing <datalist> suggestions would interrupt typing.
+        if (!items.is_empty() && items.first().has<Web::HTML::DataListSuggestion>()) {
+            m_view->select_dropdown_closed(request, {});
+            return;
+        }
+        // Keep the open menu when the page changes its options, because tgk reports a replaced menu as closed.
+        if (request == m_menu_request)
+            return;
+        m_menu_request = request;
         TgkProtocol::MenuRequested menu;
-        menu.x = position.x();
-        menu.y = position.y();
-        // Ladybird reports minimum_width in CSS pixels; convert to device pixels for tgk.
-        menu.min_width = static_cast<u32>(clamp(minimum_width * m_view->device_pixel_ratio(), 0.0, 1e6));
+        menu.x = select.left();
+        menu.y = select.bottom();
+        menu.min_width = static_cast<u32>(max(select.width(), 0));
         auto choice = [](Web::HTML::SelectItemOption const& option, bool grouped) {
             return TgkProtocol::MenuItem { TgkProtocol::MenuItemKind::Choice, option.id, option.label.to_well_formed_utf8(), option.selected, option.disabled, grouped };
         };
@@ -524,26 +532,27 @@ void Host::forward_requests()
                 },
                 [&](Web::HTML::SelectItemSeparator const&) {
                     menu.items.append({ TgkProtocol::MenuItemKind::Separator, 0, {}, false, false, false });
-                });
+                },
+                [](Web::HTML::DataListSuggestion const&) {});
         }
         if (!send_or_drop(menu, m_dropped_events))
-            m_view->select_dropdown_closed({});
+            m_view->select_dropdown_closed(request, {});
     };
 
     m_view->on_show_validation_message = [this](Gfx::IntPoint, Utf16String const& message) {
         send_or_drop(TgkProtocol::Notice { message.to_well_formed_utf8() }, m_dropped_events);
     };
     // Immediately cancel native pickers that have no terminal equivalent.
-    m_view->on_request_file_picker = [this](auto const&, auto) {
-        m_view->file_picker_closed({});
+    m_view->on_request_file_picker = [this](u64 picker, auto const&, auto) {
+        m_view->file_picker_closed(picker, {});
         send_or_drop(TgkProtocol::Notice { "File picker is not supported"_string }, m_dropped_events);
     };
-    m_view->on_request_color_picker = [this](Color current) {
-        m_view->color_picker_update(current, Web::HTML::ColorPickerUpdateState::Closed);
+    m_view->on_request_color_picker = [this](u64 picker, Color current) {
+        m_view->color_picker_update(picker, current, Web::HTML::ColorPickerUpdateState::Closed);
         send_or_drop(TgkProtocol::Notice { "Color picker is not supported"_string }, m_dropped_events);
     };
-    m_view->on_request_date_picker = [this](auto const&, auto const&, auto const&, auto const&) {
-        m_view->date_picker_closed({});
+    m_view->on_request_date_picker = [this](u64 picker, auto const&, auto const&, auto const&, auto const&) {
+        m_view->date_picker_closed(picker, {});
         send_or_drop(TgkProtocol::Notice { "Date picker is not supported; type the date directly"_string }, m_dropped_events);
     };
     m_view->on_clipboard_write = [this](String text) {

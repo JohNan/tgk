@@ -202,6 +202,10 @@ pub(crate) fn run(options: &Options) -> Result<(), Error> {
     let dependencies = Dependencies::read(&ladybird.build)?;
 
     let system = put_together(&ladybird, &revision, &paths, platform, &options.signing)?;
+    if platform == Platform::Linux {
+        let vcpkg = dependencies.vcpkg_installed.join(&dependencies.triplet);
+        linux::restore_icu_data(&paths.root, &vcpkg)?;
+    }
     let ports = shipped_ports(&dependencies, &paths.root, platform)?;
     let view = vcpkg_view(&dependencies, &ports, &paths.work)?;
     licenses(
@@ -358,6 +362,8 @@ struct Dependencies {
     vcpkg_root: PathBuf,
     cargo: String,
     rust_target: String,
+    /// License of the emoji font that Ladybird bundles on Linux.
+    emoji_license: Option<String>,
 }
 
 impl Dependencies {
@@ -381,6 +387,10 @@ impl Dependencies {
             vcpkg_root,
             cargo: cache.value("RUST_CARGO")?.to_owned(),
             rust_target: cache.value("RUST_TARGET_TRIPLE")?.to_owned(),
+            emoji_license: files::read(&build.join("build.ninja"))?
+                .split_once(" --noto-emoji-license ")
+                .and_then(|(_, rest)| rest.split_whitespace().next())
+                .map(str::to_owned),
         })
     }
 }
@@ -856,6 +866,9 @@ fn license_script(
         "--vcpkg-triplet",
         &dependencies.triplet,
     ];
+    if let Some(license) = &dependencies.emoji_license {
+        all.extend(["--noto-emoji-license", license]);
+    }
     all.extend_from_slice(args);
     Ok(Step::program(title, "python3", all))
 }

@@ -6,9 +6,8 @@
 //!
 //! Snapshots are requested explicitly via [`Page::snapshot`](crate::Page::snapshot) once the page
 //! is ready so the image reflects the latest DOM state rather than a potentially lagging frame. If
-//! Ladybird cannot paint a snapshot directly (for example, when the document is taller than
-//! Ladybird's maximum screenshot size), [`Capture`] falls back to the latest rendered frame after
-//! a short settle window.
+//! Ladybird cannot paint a snapshot, [`Capture`] falls back to the latest rendered frame after a
+//! short settle window.
 //!
 //! [`Capture`] is a non-blocking state machine fed by the caller's event loop. Callers without an
 //! event loop can use [`Capture::run`] to drive it from an event channel.
@@ -64,7 +63,7 @@ pub struct CaptureOptions {
     pub transparent: bool,
     /// Maximum time to wait for the capture, excluding any explicit [`Wait::Delay`].
     pub timeout: Duration,
-    /// Maximum full-page capture height in device pixels.
+    /// Maximum full-page capture height in device pixels. Ladybird paints at most 16,384.
     pub max_height: u32,
     /// Optional JavaScript to execute after the page loads and before waiting.
     pub script: Option<String>,
@@ -207,8 +206,8 @@ enum Stage {
         request: u64,
         step: Step,
     },
-    /// Fallback when Ladybird cannot paint a full snapshot (e.g. page exceeds max screenshot
-    /// height): collect live frames until `until` and use the latest one.
+    /// Fallback when Ladybird cannot paint a snapshot: collect live frames up to `until` and use
+    /// the latest one.
     Framing {
         step: Step,
         until: Instant,
@@ -373,8 +372,8 @@ impl Capture {
                 {
                     match picture {
                         Some(picture) => return self.pictured(step, Some(picture), renderer, now),
-                        // Ladybird returns `None` when a document exceeds its max screenshot size;
-                        // wait briefly for the live view frames to catch up and use the latest one.
+                        // Ladybird could not paint the snapshot; wait briefly for live view frames
+                        // to catch up and use the latest one.
                         None => {
                             self.stage = Stage::Framing {
                                 step,

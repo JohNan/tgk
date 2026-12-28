@@ -879,7 +879,7 @@ fn whole_pages_and_transparent_backgrounds_are_captured() {
         capture(&host, &url, viewport, CaptureOptions::new(Wait::Load)).expect("captured");
     assert_eq!(picture.size(), PixelSize::new(100, 100));
     assert_eq!(pixel(&picture, 50, 95), [0xff, 0xff, 0xff, 0xff]);
-    // 80,000 device pixels tall exceeds Ladybird's snapshot limit and falls back to live frames.
+    // At 80,000 device pixels tall, this page exceeds what Ladybird paints in one snapshot.
     let url = page(
         &directory,
         "<!doctype html><style>html,body{margin:0;background:#0f0}\

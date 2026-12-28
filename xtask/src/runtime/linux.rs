@@ -44,6 +44,14 @@ pub(super) fn assemble(installed: &Path, root: &Path) -> Result<(), Error> {
     Ok(())
 }
 
+/// Restores ICU's data library from vcpkg, because Ladybird's install strips it and GNU `strip`
+/// corrupts it after vcpkg's `patchelf` edit.
+pub(super) fn restore_icu_data(root: &Path, vcpkg: &Path) -> Result<(), Error> {
+    let library = files::canonical(&vcpkg.join("lib/libicudata.so"))?;
+    let name = library.file_name().unwrap_or_default();
+    files::copy(&library, &root.join(CONVENTIONS.libraries).join(name))
+}
+
 /// Finds shared libraries in `lib/` that no installed ELF binary references via `DT_NEEDED`
 /// (e.g., FFmpeg libraries loaded at runtime via `dlopen`) so pruning keeps them.
 pub(super) fn loaded_by_name(installed: &Path) -> Result<Vec<String>, Error> {

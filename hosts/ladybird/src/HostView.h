@@ -46,7 +46,7 @@ private:
 
     virtual void did_accept_presented_backing_store(i32 bitmap_id, Gfx::IntRect damage) override;
     virtual void insert_clipboard_item(Web::Clipboard::SystemClipboardItem) override;
-    virtual void did_receive_screenshot(Badge<WebView::WebContentPage>, Gfx::ShareableBitmap const&) override;
+    virtual void did_receive_screenshot(Badge<WebView::ViewImplementation>, Gfx::ShareableBitmap const&) override;
     virtual void did_change_state() override;
     virtual void update_zoom() override;
 

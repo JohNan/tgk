@@ -138,10 +138,10 @@ void HostView::insert_clipboard_item(Web::Clipboard::SystemClipboardItem item)
 void HostView::take_screenshot()
 {
     // `true` captures starting from the current scroll offset so the top-left matches the viewport.
-    page().async_take_document_screenshot(true);
+    page().async_take_document_screenshot(request_screenshot_of_page(), true);
 }
 
-void HostView::did_receive_screenshot(Badge<WebView::WebContentPage>, Gfx::ShareableBitmap const& screenshot)
+void HostView::did_receive_screenshot(Badge<WebView::ViewImplementation>, Gfx::ShareableBitmap const& screenshot)
 {
     // Intercept before HeadlessWebView's default handler, which would save a PNG to disk.
     if (on_screenshot)

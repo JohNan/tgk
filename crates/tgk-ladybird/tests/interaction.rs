@@ -326,6 +326,50 @@ fn dialogs_and_menus_wait_for_their_answers() {
 }
 
 #[test]
+fn menus_skip_suggestions_and_stay_open_on_option_change() {
+    let Some(mut session) = Session::start("menus", CONTROLS) else {
+        return;
+    };
+    let message_without_menu = |session: &Session, key: &str| {
+        expect(&session.events, TIMEOUT, |event| match event {
+            RendererEvent::Menu(menu) => panic!("unexpected {menu:?}"),
+            RendererEvent::Message(message) => message.get(key).cloned(),
+            _ => None,
+        })
+    };
+    session
+        .page
+        .run_script(
+            "field.insertAdjacentHTML('afterend', '<datalist id=fruits><option>apple</datalist>');\
+             field.setAttribute('list', 'fruits');\
+             field.addEventListener('input', () =>\
+               setTimeout(() => tgk.postMessage({ typed: field.value }), 100));",
+        )
+        .expect("the script runs");
+    session.click(50, 75, 1);
+    session.type_key(Key::Char('a'), Some("a"));
+    assert_eq!(message_without_menu(&session, "typed"), Json::from("a"));
+
+    session.click(50, 165, 1);
+    expect(&session.events, TIMEOUT, |event| {
+        matches!(event, RendererEvent::Menu(_)).then_some(())
+    });
+    session
+        .page
+        .run_script(
+            "choice.prepend(new Option('Kiwi', 'k'));\
+             setTimeout(() => tgk.postMessage({ changed: true }), 100);",
+        )
+        .expect("the script runs");
+    message_without_menu(&session, "changed");
+    session
+        .renderer
+        .command(Command::CloseMenu(Some(2)))
+        .expect("chosen");
+    assert_eq!(session.message("choice"), Json::from("l"));
+}
+
+#[test]
 fn the_selection_and_what_the_page_copies_come_back() {
     let Some(mut session) = Session::start("selection", CONTROLS) else {
         return;
