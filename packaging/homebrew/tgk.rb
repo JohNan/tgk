@@ -4,8 +4,7 @@ cask "tgk" do
   version "@VERSION@"
   sha256 "@SHA256@"
 
-  url "https://github.com/terminal-graphics/tgk/releases/download/v#{version}/tgk-#{version}-macos-arm64.zip",
-      verified: "github.com/terminal-graphics/tgk/"
+  url "https://github.com/terminal-graphics/tgk/releases/download/v#{version}/tgk-#{version}-macos-arm64.zip"
   name "tgk"
   desc "Images, interactive charts, and web pages in your terminal"
   homepage "https://www.tgk.dev/"
@@ -23,8 +22,10 @@ cask "tgk" do
   zsh_completion "tgk-#{version}-macos-arm64/share/zsh/site-functions/_tg"
   fish_completion "tgk-#{version}-macos-arm64/share/fish/vendor_completions.d/tg.fish"
 
+  # Don't remove all of ~/Library/Caches/tgk: local Ladybird builds live there too.
   zap trash: [
-    "/private/var/folders/*/*/C/dev.tgk.ladybird-runtime",
-    "~/Library/Caches/tgk",
-  ]
+        "/private/var/folders/*/*/C/dev.tgk.ladybird-runtime",
+        "~/Library/Caches/tgk/posters",
+      ],
+      rmdir: "~/Library/Caches/tgk"
 end
