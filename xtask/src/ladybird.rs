@@ -7,9 +7,11 @@
 //! interface changes early.
 //!
 //! Builds use Ladybird's `Release` preset with baseline CPU targeting, ccache disabled,
-//! `-ffile-prefix-map` / `--remap-path-prefix` to scrub local machine paths, `LADYBIRD_BUILD_QT`
-//! on Linux (since helpers build alongside the browser UI), and `MACOSX_DEPLOYMENT_TARGET` on
-//! macOS so third-party dependencies link against the same minimum OS version as Ladybird.
+//! `BUILD_BROWSER_TESTS_ONLY` to skip library tests but keep `test-web` (which `host` copies its
+//! flags from) and `-ffile-prefix-map` / `--remap-path-prefix` to scrub local machine paths. They
+//! also set `LADYBIRD_BUILD_QT` on Linux (since helpers build alongside the browser UI) and
+//! `MACOSX_DEPLOYMENT_TARGET` on macOS so third-party dependencies link against the same minimum OS
+//! version as Ladybird.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -35,6 +37,7 @@ type CacheOption = (&'static str, &'static str, String);
 fn options(directory: &Path) -> Vec<CacheOption> {
     let prefix_map = format!("-ffile-prefix-map={}=ladybird", directory.display());
     let mut options = vec![
+        ("BUILD_BROWSER_TESTS_ONLY", "BOOL", "ON".to_owned()),
         ("LADYBIRD_BASELINE_CPU_TARGET", "BOOL", "ON".to_owned()),
         ("LADYBIRD_ENABLE_CCACHE", "BOOL", "OFF".to_owned()),
         ("CMAKE_C_FLAGS", "STRING", prefix_map.clone()),
