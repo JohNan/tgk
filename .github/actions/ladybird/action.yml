@@ -1,0 +1,86 @@
+name: Ladybird build
+description: >-
+  Put a build of the pinned Ladybird revision where `cargo xtask runtime` looks for it: restore a
+  saved one or build and save a new one
+
+runs:
+  using: composite
+  steps:
+    - name: Restore a saved Ladybird build
+      id: saved
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        INPUTS: ${{ hashFiles('.github/actions/ladybird/action.yml', 'hosts/ladybird/LADYBIRD_REVISION', 'packaging/linux/Dockerfile', 'xtask/src/container.rs', 'xtask/src/ladybird.rs') }}
+      run: |
+        if [ "$RUNNER_OS" = macOS ]; then
+          cache="$HOME/Library/Caches/tgk"
+          # The build refers to the SDK by its path, which contains the Xcode version.
+          INPUTS="$INPUTS $(xcrun --show-sdk-path)"
+        else
+          cache="$RUNNER_TEMP/cache/tgk"
+          # Store the container's cache volume in a directory that the steps below can access.
+          docker volume create --opt type=none --opt o=bind --opt device="$RUNNER_TEMP/cache" \
+            tgk-linux-x86_64-cache
+        fi
+        mkdir -p "$cache"
+        name="ladybird-$RUNNER_OS-$RUNNER_ARCH-$(printf %s "$INPUTS" | shasum -a 256 | cut -c1-16)"
+        archive="$RUNNER_TEMP/saved/$name.tar.gz"
+        # Pull requests from forks can upload artifacts too, so only use an archive that this
+        # repository's workflows attested under this name.
+        if gh run download --repo "$GITHUB_REPOSITORY" --name "$name" --dir "$RUNNER_TEMP/saved" &&
+          gh attestation verify "$archive" --repo "$GITHUB_REPOSITORY" --format json \
+            --jq '.[].verificationResult.statement.subject[].name' | grep -qxF "$name.tar.gz"
+        then
+          tar -xzf "$archive" -C "$cache"
+        else
+          {
+            echo "missing=true"
+            echo "cache=$cache"
+            echo "name=$name"
+          } >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Build Ladybird on macOS
+      if: steps.saved.outputs.missing && runner.os == 'macOS'
+      shell: bash
+      run: |
+        brew install autoconf autoconf-archive automake libtool nasm ninja pkg-config
+        cargo xtask ladybird
+
+    - name: Build Ladybird in the Linux container
+      if: steps.saved.outputs.missing && runner.os == 'Linux'
+      shell: bash
+      run: |
+        # Free disk space for the build.
+        sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+          /opt/hostedtoolcache/CodeQL
+        df -h /
+        cargo xtask linux ladybird
+
+    - name: Pack the build
+      if: steps.saved.outputs.missing
+      shell: bash
+      env:
+        CACHE: ${{ steps.saved.outputs.cache }}
+        NAME: ${{ steps.saved.outputs.name }}
+      run: |
+        # Delete what `cargo xtask runtime` doesn't need; it downloads the few source archives it
+        # needs when they are missing from `vcpkg-release/downloads`.
+        cd "$CACHE/ladybird/Build"
+        rm -rf caches/vcpkg-binary-cache release/cargo release/vcpkg-deps vcpkg-release/downloads venv
+        find . -name '*.o' -delete
+        tar -czf "$RUNNER_TEMP/$NAME.tar.gz" -C "$CACHE" ladybird
+
+    - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+      if: steps.saved.outputs.missing
+      with:
+        subject-path: ${{ runner.temp }}/${{ steps.saved.outputs.name }}.tar.gz
+
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      if: steps.saved.outputs.missing
+      with:
+        name: ${{ steps.saved.outputs.name }}
+        path: ${{ runner.temp }}/${{ steps.saved.outputs.name }}.tar.gz
+        compression-level: 0
+        if-no-files-found: error

@@ -79,3 +79,4 @@ When you're ready to update the pin:
 1. Put the new commit SHA in `hosts/ladybird/LADYBIRD_REVISION`.
 2. Run `cargo xtask ladybird && cargo xtask host`.
 3. Run `cargo xtask ci` (and `cargo xtask golden` to see if any chart screenshots changed).
+4. Push to `main` and check that the [Ladybird build for the next release](releasing.md#saved-ladybird-builds) succeeds.

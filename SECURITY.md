@@ -10,7 +10,7 @@ Because tgk renders web content using [Ladybird](https://github.com/LadybirdBrow
 
 ## Verifying a download
 
-Official release binaries are built directly from signed version tags via GitHub Actions, with macOS binaries signed and notarized by Apple. Each release ships with `SHA256SUMS` and GitHub build attestations so you can verify any download:
+Official release binaries are built from signed version tags via GitHub Actions, with macOS binaries signed and notarized by Apple. The bundled Ladybird may come from an earlier workflow run; releases only use Ladybird builds that this repository's workflows attested. Each release ships with `SHA256SUMS` and GitHub build attestations so you can verify any download:
 
 ```sh
 shasum -a 256 --check --ignore-missing SHA256SUMS

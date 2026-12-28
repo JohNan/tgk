@@ -1,0 +1,54 @@
+# Builds Ladybird for the release platforms when the pinned revision or build setup changes, saving
+# the builds for releases and checking that they can be packaged.
+name: Ladybird
+
+on:
+  push:
+    branches: [main]
+    # These files are hashed to name a saved build in .github/actions/ladybird/action.yml.
+    paths:
+      - .github/actions/ladybird/action.yml
+      - hosts/ladybird/LADYBIRD_REVISION
+      - packaging/linux/Dockerfile
+      - xtask/src/container.rs
+      - xtask/src/ladybird.rs
+  workflow_dispatch:
+
+permissions:
+  actions: read # Finds saved Ladybird builds.
+  contents: read
+  id-token: write # Signs build attestations.
+  attestations: write # Stores attestations on the repo.
+  artifact-metadata: write # Links attestations to the builds.
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  ladybird:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Keep the runners in sync with release.yml.
+        include:
+          - name: Linux x86_64
+            runner: ubuntu-24.04
+            xtask: cargo xtask linux
+          - name: macOS arm64
+            runner: macos-26
+            xtask: cargo xtask
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the Rust toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+
+      - uses: ./.github/actions/ladybird
+
+      - name: Build and check the runtime
+        run: ${{ matrix.xtask }} runtime

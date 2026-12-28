@@ -43,9 +43,10 @@ jobs:
     name: Linux x86_64
     needs: check-tag
     runs-on: ubuntu-24.04
-    # Clean build from scratch (no caches) including Ladybird and its dependencies.
+    # Long enough to build Ladybird from scratch when there is no saved build.
     timeout-minutes: 360
     permissions:
+      actions: read # Finds saved Ladybird builds.
       contents: read
       id-token: write # Signs build attestations.
       attestations: write # Stores attestations on the repo.
@@ -55,17 +56,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Free disk space for Ladybird build
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
-            /opt/hostedtoolcache/CodeQL
-          df -h /
-
       - name: Install the Rust toolchain from rust-toolchain.toml
         run: rustup toolchain install
 
-      - name: Build Ladybird in the Linux container
-        run: cargo xtask linux ladybird
+      - uses: ./.github/actions/ladybird
 
       - name: Build Ladybird runtime
         run: cargo xtask linux runtime
@@ -119,6 +113,7 @@ jobs:
     # Holds the Developer ID cert + password and App Store Connect notarization API key.
     environment: release
     permissions:
+      actions: read
       contents: read
       id-token: write
       attestations: write
@@ -127,9 +122,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - name: Install Ladybird build dependencies
-        run: brew install autoconf autoconf-archive automake libtool nasm ninja pkg-config
 
       - name: Install the Rust toolchain from rust-toolchain.toml
         run: rustup toolchain install
@@ -175,8 +167,7 @@ jobs:
             echo "DEFAULT_KEYCHAIN=$default"
           } >> "$GITHUB_ENV"
 
-      - name: Build Ladybird
-        run: cargo xtask ladybird
+      - uses: ./.github/actions/ladybird
 
       - name: Build, sign, and notarize Ladybird runtime
         run: cargo xtask runtime --identity "$IDENTITY" --notary-profile tgk-notary

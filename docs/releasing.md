@@ -13,7 +13,7 @@ A release is triggered by pushing a signed `vX.Y.Z` tag. GitHub Actions builds t
 ## Cutting a release
 
 1. Bump `version` in `Cargo.toml` and commit the change.
-2. Create a signed tag and push it:
+2. If the [Ladybird workflow](../.github/workflows/ladybird.yml) is running, let it finish first so the release can use its [saved builds](#saved-ladybird-builds). Then create a signed tag and push it:
 
    ```sh
    git tag -s vX.Y.Z -m "tgk X.Y.Z"
@@ -24,6 +24,12 @@ A release is triggered by pushing a signed `vX.Y.Z` tag. GitHub Actions builds t
 4. Review the draft release: download the assets, verify the checksums and attestations (see `SECURITY.md`), and test the macOS `.zip` downloaded through a browser so Gatekeeper verifies it.
 5. Add release notes to the draft and publish it.
 6. Copy the workflow's `homebrew-cask` artifact into `terminal-graphics/homebrew-tap` as `Casks/tgk.rb` and push.
+
+### Saved Ladybird builds
+
+Compiling Ladybird takes most of the release workflow's time, so finished builds are saved as artifacts and reused until the pinned revision or build setup changes. The Ladybird workflow makes new ones when either changes on `main`. A release that finds no saved build makes and saves one itself, so a rerun of a failed release can skip the build too.
+
+GitHub deletes the artifacts after 90 days. To make new ones ahead of a release, run `gh workflow run ladybird.yml`. If a saved build is broken, delete its artifact first; otherwise every run restores it.
 
 ## Building packages locally
 
