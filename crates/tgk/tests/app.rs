@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use rustix::process::Signal;
 use rustix::termios::LocalModes;
-use tgk::term::harness::{Harness, Outcome, Profile, Session, find};
+use tgk::term::harness::{Harness, Link, Outcome, Profile, Session, find};
 use tgk::term::{Key, Modifiers};
 use tgk::{
     Activity, AlphaMode, App, CellPos, CellRect, Choice, ColorCorrection, ColorScheme, Command,
@@ -1903,6 +1903,85 @@ fn follow_the_lines_a_resize_moves(profile: Profile) {
     assert_eq!(row_of(second), row_of(first) + 2, "{output:?}");
     // On the main screen, the shell's text around the surface is left untouched.
     assert!(!output[moved..].contains(&" ".repeat(16)), "{output:?}");
+}
+
+#[test]
+fn renderers_waiting_for_the_app_are_stopped() {
+    let session = Harness::new(Profile::ghostty())
+        .run(|| {
+            let mut app = App::open(Options::default()).expect("the app opens");
+            let flooded = || {
+                let (source, frames) = PixelSource::new();
+                // Fill the event channel past capacity while the app isn't reading it.
+                let flood = move || {
+                    std::thread::spawn(move || {
+                        while frames.send(solid(PixelSize::new(1, 1), 1)).is_ok() {}
+                    });
+                    std::thread::sleep(Duration::from_millis(500));
+                };
+                (Box::new(source), flood)
+            };
+            let (first, flood_first) = flooded();
+            let (second, _) = flooded();
+            let surface = app
+                .add_surface(
+                    DisplayMode::Fullscreen { chrome_rows: 0 },
+                    SurfaceOptions::default(),
+                    Some(first),
+                )
+                .expect("a surface");
+            flood_first();
+            app.replace_renderer(surface, second).expect("replaced");
+            let (third, flood_third) = flooded();
+            app.replace_renderer(surface, third).expect("replaced");
+            flood_third();
+            app.close().expect("closed");
+            print!("<stopped>");
+        })
+        .expect("the session starts");
+    let (outcome, output) = finish(session);
+    assert!(outcome.status.success(), "{output}");
+    assert!(output.ends_with("<stopped>"), "{output:?}");
+}
+
+#[test]
+fn a_resize_leaves_the_last_picture_of_a_removed_surface() {
+    // Delay terminal replies so the resize arrives while the surface is being removed.
+    let session = Harness::new(Profile::ghostty())
+        .link(Link {
+            bytes_per_second: 1 << 30,
+            latency: Duration::from_millis(400),
+        })
+        .run(|| {
+            let mut app = App::open(Options::default()).expect("the app opens");
+            let surface = app
+                .add_surface(
+                    DisplayMode::Inline { cols: 80, rows: 3 },
+                    SurfaceOptions::default(),
+                    None,
+                )
+                .expect("a surface");
+            let size = app.surface_size(surface).expect("its size");
+            app.present(surface, solid(size, 1)).expect("presented");
+            assert!(app.flush(TIMEOUT).expect("flushed"));
+            app.present(surface, solid(size, 2)).expect("presented");
+            ready();
+            app.remove_surface(surface).expect("removed");
+            app.close().expect("closed");
+        })
+        .expect("the session starts");
+    assert!(session.wait_for(READY.as_bytes(), TIMEOUT));
+    std::thread::sleep(Duration::from_millis(100));
+    session.resize(60, 24).expect("resized");
+    let (outcome, output) = finish(session);
+    assert!(outcome.status.success(), "{output}");
+    let removing = &output[output.find(READY).expect("ready")..];
+    assert!(
+        removing.contains("\x1b[16t"),
+        "the resize came in time: {output:?}"
+    );
+    assert!(removing.contains("\x1b_Ga=T"), "{output:?}");
+    assert!(!removing.contains("\x1b_Ga=d"), "{output:?}");
 }
 
 #[test]

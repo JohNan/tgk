@@ -90,12 +90,12 @@ fn run(cli: Cli) -> Result<(), Error> {
     }
 }
 
-/// Writes `text` to stdout.
+/// Writes `text` to stdout, treating a closed pipe (e.g. `| head`) as success.
 pub(crate) fn print(text: &str) -> Result<(), Error> {
-    io::stdout()
-        .lock()
-        .write_all(text.as_bytes())
-        .map_err(Error::Output)
+    match io::stdout().lock().write_all(text.as_bytes()) {
+        Err(error) if error.kind() != io::ErrorKind::BrokenPipe => Err(Error::Output(error)),
+        _ => Ok(()),
+    }
 }
 
 /// Rejects the first option in `options` that is set, reporting a conflict with `with`.

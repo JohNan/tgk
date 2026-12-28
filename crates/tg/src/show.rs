@@ -84,7 +84,7 @@ fn classify(source: &OsStr, decode_png: bool) -> Result<Source, Error> {
         let canonical = path.canonicalize().map_err(io)?;
         return Ok(Source::Page(ladybird::file_url(&canonical)));
     }
-    if !decode_png {
+    if !decode_png && can_reopen(path) {
         match ImageFile::open(path) {
             Ok(image) => return Ok(Source::Png(image)),
             Err(ImageError::NotPng { .. }) => {}
@@ -96,6 +96,16 @@ fn classify(source: &OsStr, decode_png: bool) -> Result<Source, Error> {
         path: path.to_owned(),
         bytes,
     })
+}
+
+/// Whether `path` can be reopened by `tg` and the terminal. Pipes and `/dev/fd` paths (such as
+/// `tg show <(command)`) can be read only once and can't be opened by the terminal.
+fn can_reopen(path: &Path) -> bool {
+    let descriptor = path == Path::new("/dev/stdin")
+        || ["/dev/fd", "/proc/self/fd"]
+            .iter()
+            .any(|directory| path.starts_with(directory));
+    !descriptor && path.metadata().is_ok_and(|metadata| metadata.is_file())
 }
 
 fn decode(global: &GlobalOptions, sources: &mut [Source]) -> Result<(), Error> {
@@ -214,6 +224,23 @@ fn to_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn images_from_a_pipe_are_read_once() {
+        use std::io::Write as _;
+        use std::os::fd::AsRawFd as _;
+
+        for image in [&b"\x89PNG\r\n\x1a\n and the rest of it"[..], b"a JPEG, say"] {
+            let (reader, mut writer) = std::io::pipe().unwrap();
+            writer.write_all(image).unwrap();
+            drop(writer);
+            let path = format!("/dev/fd/{}", reader.as_raw_fd());
+            match classify(OsStr::new(&path), false).unwrap() {
+                Source::Image { bytes, .. } => assert_eq!(bytes, image),
+                other => panic!("{other:?}"),
+            }
+        }
+    }
 
     #[test]
     fn pages_are_told_from_images() {

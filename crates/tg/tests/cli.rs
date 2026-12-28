@@ -152,6 +152,19 @@ fn licenses() {
 }
 
 #[test]
+fn a_reader_that_stops_early_is_no_error() {
+    let (reader, writer) = std::io::pipe().expect("a pipe");
+    drop(reader);
+    let output = common::tg_command()
+        .arg("--licenses")
+        .stdout(writer)
+        .output()
+        .expect("tg runs");
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(output.stderr.is_empty(), "{}", stderr(&output));
+}
+
+#[test]
 fn runtime() {
     // Missing Ladybird host exits with status 4.
     let missing = [("TGK_LADYBIRD_HOST", common::NO_HOST)];

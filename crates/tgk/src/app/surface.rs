@@ -1,6 +1,8 @@
 //! Surface definitions, display modes, and per-surface options.
 
 use std::fmt;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use tgk_core::{Activity, CellPos, CellRect, GridSize, PixelRect, PointerShape, Renderer};
 use tgk_protocol::placeholder;
@@ -128,6 +130,8 @@ pub(crate) struct Surface {
     pub(crate) metrics: Metrics,
     pub(crate) alternate: bool,
     pub(crate) ended: bool,
+    /// Set while stopping the renderer so it gives up waiting on a full event channel.
+    pub(crate) stopping: Arc<AtomicBool>,
     pub(crate) stocked: usize,
     pub(crate) activity: Option<Activity>,
     pub(crate) pointer_shape: PointerShape,
@@ -146,6 +150,13 @@ pub(crate) struct Surface {
 }
 
 impl Surface {
+    pub(crate) fn stop_renderer(&mut self) {
+        self.stopping.store(true, Ordering::Relaxed);
+        if let Some(renderer) = self.renderer.as_mut() {
+            let _ = renderer.stop();
+        }
+    }
+
     pub(crate) fn takes_input(&self) -> bool {
         self.options.interactive
             && !self.ended
@@ -175,6 +186,7 @@ impl fmt::Debug for Surface {
             .field("metrics", &self.metrics)
             .field("alternate", &self.alternate)
             .field("ended", &self.ended)
+            .field("stopping", &self.stopping)
             .field("stocked", &self.stocked)
             .field("activity", &self.activity)
             .field("pointer_shape", &self.pointer_shape)

@@ -294,8 +294,11 @@ impl MenuBox {
         }
         let col = self.anchor.col.min(grid.cols - cols);
         let area = CellRect::new(CellPos::new(col, row), GridSize::new(cols, rows));
-        self.area = Some(area);
-        self.keep_highlight_in_view();
+        // Only bring the highlight back into view when the menu moves or resizes, so the wheel
+        // can scroll it out of view.
+        if self.area.replace(area) != Some(area) {
+            self.keep_highlight_in_view();
+        }
         let shown = usize::from(rows - 2);
         self.scroll = self.scroll.min(self.lines.len().saturating_sub(shown));
         draw_box(layer, area, palette);
@@ -463,8 +466,21 @@ mod tests {
         menu.draw(&mut layer, grid, 0..grid.rows - 1, &palette);
         assert_eq!(menu.scroll, 24);
         menu.scroll(-30);
-        assert_eq!(menu.scroll, 0);
+        menu.draw(&mut layer, grid, 0..grid.rows - 1, &palette);
+        assert_eq!(menu.scroll, 0, "the highlight may scroll out of view");
         menu.scroll(100);
         assert_eq!(menu.scroll, 24);
+        // A key press brings the highlight back, and so does resizing or moving the menu.
+        menu.key(&press(Key::Home));
+        assert_eq!(menu.scroll, 0);
+        menu.scroll(100);
+        let smaller = GridSize::new(8, 30);
+        menu.draw(
+            &mut Layer::new(smaller),
+            smaller,
+            0..smaller.rows - 1,
+            &palette,
+        );
+        assert_eq!(menu.scroll, 0);
     }
 }

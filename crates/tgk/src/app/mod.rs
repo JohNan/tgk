@@ -12,7 +12,9 @@ use std::cmp::Reverse;
 use std::collections::VecDeque;
 use std::fmt;
 use std::io;
-use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::time::{Duration, Instant};
 
 use tgk_core::{
@@ -52,6 +54,9 @@ use crate::transport::{Stager, SystemStore, Transport};
 
 /// Capacity of the internal event channel before background senders apply backpressure.
 const CHANNEL_LEN: usize = 1024;
+
+/// How long a renderer waits between retries when the event channel is full.
+const FULL_CHANNEL_RETRY: Duration = Duration::from_millis(1);
 
 /// Maximum queued events drained per loop iteration so an input burst cannot starve frame output.
 const DRAIN_LEN: usize = 256;
@@ -617,7 +622,7 @@ impl App {
         let mut surface = self.new_surface(id, mode, options, Geometry::of(rect, cell), renderer);
         let size = surface.presenter.geometry().size();
         if let Some(renderer) = surface.renderer.as_mut() {
-            let sink = self.surface_sink(id, 0);
+            let sink = self.surface_sink(id, 0, Arc::clone(&surface.stopping));
             renderer
                 .start(self.viewport(size), sink)
                 .map_err(AppError::Renderer)?;
@@ -662,6 +667,7 @@ impl App {
             metrics: Metrics::new(transport),
             alternate: self.alternate,
             ended: false,
+            stopping: Arc::default(),
             stocked: 0,
             activity: None,
             pointer_shape: PointerShape::Default,
@@ -674,12 +680,21 @@ impl App {
         }
     }
 
-    fn surface_sink(&self, id: SurfaceId, generation: u32) -> EventSink {
+    /// Creates the event sink for a surface's renderer. When the event channel is full, the
+    /// renderer waits for room until `stopping` is set; the app stops receiving events while
+    /// stopping a renderer, so without that flag both would wait on each other forever.
+    fn surface_sink(&self, id: SurfaceId, generation: u32, stopping: Arc<AtomicBool>) -> EventSink {
         let sender = self.sender.clone();
         EventSink::new(move |event| {
-            sender
-                .send(EngineEvent::Renderer(id, generation, event))
-                .is_ok()
+            let mut event = EngineEvent::Renderer(id, generation, event);
+            loop {
+                event = match sender.try_send(event) {
+                    Ok(()) => return true,
+                    Err(TrySendError::Full(event)) if !stopping.load(Ordering::Relaxed) => event,
+                    Err(_) => return false,
+                };
+                std::thread::sleep(FULL_CHANNEL_RETRY);
+            }
         })
     }
 
@@ -701,14 +716,15 @@ impl App {
         let surface = self.surface_mut(id)?;
         let generation = surface.renderer_generation.wrapping_add(1);
         let size = surface.presenter.geometry().size();
-        let sink = self.surface_sink(id, generation);
+        let stopping = Arc::default();
+        let sink = self.surface_sink(id, generation, Arc::clone(&stopping));
         renderer
             .start(self.viewport(size), sink)
             .map_err(AppError::Renderer)?;
         let surface = self.surface_mut(id)?;
-        if let Some(mut old) = surface.renderer.replace(renderer) {
-            let _ = old.stop();
-        }
+        surface.stop_renderer();
+        surface.renderer = Some(renderer);
+        surface.stopping = stopping;
         surface.renderer_generation = generation;
         surface.activity = None;
         surface.pointer_shape = PointerShape::Default;
@@ -2426,6 +2442,10 @@ impl App {
         let top = self.chrome.toolbar_rows();
         for index in 0..self.surfaces.len() {
             let surface = &self.surfaces[index];
+            // An ended surface already drew its final picture; resizing would delete it.
+            if surface.ended {
+                continue;
+            }
             // Placeholder inline surfaces move automatically with terminal text reflow.
             if surface.presenter.shows_text() && matches!(surface.mode, DisplayMode::Inline { .. })
             {
@@ -2576,9 +2596,7 @@ impl App {
             return Ok(());
         }
         surface.ended = true;
-        if let Some(renderer) = surface.renderer.as_mut() {
-            let _ = renderer.stop();
-        }
+        surface.stop_renderer();
         // Inline frames may still be reduced-color or coarse and need a final exact pass.
         // Non-inline embedded surfaces are already exact, and have no fence to signal when the
         // terminal has finished reading another staged frame.
@@ -2665,6 +2683,9 @@ impl App {
         {
             warn!("failed to finalize trace file: {error}");
         }
+        // No more events will be received. Disconnect the channel so a full queue can't block the
+        // terminal's input thread from reading the terminal's final reply.
+        self.receiver = mpsc::sync_channel(0).1;
         result
             .and(self.leave_cursor_below(&surfaces))
             .and(self.drain_outbox())

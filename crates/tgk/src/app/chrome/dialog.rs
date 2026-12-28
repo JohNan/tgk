@@ -194,8 +194,10 @@ impl DialogBox {
             field.draw(layer, col + 2, y, inner, looks);
             y += 2;
         }
-        // Align buttons to the right edge: OK, then Cancel.
-        let mut x = col + 2 + inner - u16::try_from(buttons_cols).unwrap_or(inner);
+        // Align buttons to the right edge (OK, then Cancel). In very narrow terminals, buttons
+        // that don't fit are left out; the keyboard still works.
+        let end = col + 2 + inner;
+        let mut x = end - u16::try_from(buttons_cols).unwrap_or(inner).min(inner);
         self.buttons = [None, None];
         let labels: &[(&str, usize)] = if self.cancelable {
             &[(ok, 0), (cancel, 1)]
@@ -210,6 +212,9 @@ impl DialogBox {
                 palette.button
             };
             let width = u16::try_from(cells::text_width(label)).unwrap_or(0) + 2;
+            if x + width > end {
+                break;
+            }
             layer.text(x, y, 1, "[", palette.panel);
             layer.text(x + 1, y, width - 2, label, style);
             layer.text(x + width - 1, y, 1, "]", palette.panel);
@@ -373,6 +378,24 @@ mod tests {
             prompt.key(&press(Key::Escape)),
             answered(DialogAnswer::Cancel)
         );
+    }
+
+    #[test]
+    fn narrow_dialogs_show_the_buttons_that_fit() {
+        let palette = Palette::new(Rgba8::WHITE, Rgba8::BLACK);
+        for cols in 1..30 {
+            let grid = GridSize::new(cols, 12);
+            let mut layer = Layer::new(grid);
+            let mut confirm = dialog(DialogKind::Confirm, "Leave?");
+            let screen = CellRect::new(CellPos::new(0, 0), grid);
+            confirm.draw(&mut layer, screen, grid, &palette);
+            let [ok, cancel] = confirm.buttons;
+            assert_eq!(ok.is_some(), cols >= 10, "{cols} columns");
+            assert_eq!(cancel.is_some(), cols >= 22, "{cols} columns");
+            for button in [ok, cancel].into_iter().flatten() {
+                assert!(button.col + button.cols <= cols - 2, "{cols} columns");
+            }
+        }
     }
 
     #[test]

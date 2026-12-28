@@ -51,6 +51,8 @@ impl Stale {
 struct Entry {
     /// `None` while leased out to the caller.
     buffer: Option<FrameBuffer>,
+    /// Size of the most recent frame (`stale` rects refer to this size). The underlying buffer
+    /// may still hold an older size until it is reused.
     size: PixelSize,
     alpha: AlphaMode,
     stale: Stale,
@@ -126,6 +128,8 @@ impl Mirror {
                         entry.stale.add(rect);
                     }
                 } else {
+                    entry.size = size;
+                    entry.alpha = alpha;
                     entry.stale.all(size);
                 }
             }
@@ -147,8 +151,6 @@ impl Mirror {
             entries.iter_mut().find_map(|entry| {
                 let buffer = entry.buffer.take()?;
                 std::mem::swap(&mut entry.stale, stale);
-                entry.size = size;
-                entry.alpha = alpha;
                 Some((buffer, Arc::clone(&entry.recycler)))
             })
         };
@@ -159,11 +161,7 @@ impl Mirror {
             set_damage(&mut buffer, size, damage, &mut self.scratch);
             return Ok(FrameHandle::owned(buffer));
         };
-        if buffer.size() != size || buffer.format() != PixelFormat::Bgra8 || buffer.alpha() != alpha
-        {
-            buffer.reset(size, PixelFormat::Bgra8, alpha);
-            self.stale.all(size);
-        }
+        buffer.reset(size, PixelFormat::Bgra8, alpha);
         for &rect in &self.stale.rects {
             if let Err(error) = copy(rect, buffer.pixels_mut(), stride) {
                 // Partial copies leave buffer contents inconsistent, so mark the whole buffer stale.
@@ -323,6 +321,33 @@ mod tests {
             .unwrap();
         assert_eq!(copied, [PixelRect::from_size(large)]);
         assert_eq!(frame.view().alpha(), AlphaMode::Straight);
+    }
+
+    #[test]
+    fn going_back_to_an_earlier_size_copies_only_that_size() {
+        let mut mirror = Mirror::new();
+        let mut copied = Vec::new();
+        let small = PixelSize::new(4, 4);
+        let large = PixelSize::new(6, 5);
+        let mut frame = |size, copied: &mut Vec<PixelRect>| {
+            let whole = [PixelRect::from_size(size)];
+            mirror
+                .frame(
+                    size,
+                    AlphaMode::Premultiplied,
+                    &whole,
+                    copy_from(size, 1, copied),
+                )
+                .unwrap()
+        };
+        let pair = (frame(small, &mut copied), frame(small, &mut copied));
+        drop(pair);
+        // One buffer grows and stays leased; the other sits out the larger size.
+        let _leased = frame(large, &mut copied);
+        copied.clear();
+        let back = frame(small, &mut copied);
+        assert_eq!(copied, [PixelRect::from_size(small)]);
+        assert_eq!(back.size(), small);
     }
 
     #[test]

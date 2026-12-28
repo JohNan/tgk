@@ -195,11 +195,11 @@ impl Terminal {
         let original = tty
             .attributes()
             .map_err(io_error("read terminal settings"))?;
-        tty.set_attributes(&raw_attributes(&original))
-            .map_err(io_error("enable raw mode"))?;
         let emergency = tty
             .duplicate()
             .map_err(io_error("duplicate terminal file descriptor"))?;
+        tty.set_attributes(&raw_attributes(&original))
+            .map_err(io_error("enable raw mode"))?;
         restore::arm(emergency, original.clone());
         match Self::start(tty, original.clone(), options, sink) {
             Ok(terminal) => Ok(terminal),
