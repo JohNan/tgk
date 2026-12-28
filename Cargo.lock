@@ -920,7 +920,7 @@ dependencies = [
 
 [[package]]
 name = "tg"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bpaf",
  "miniz_oxide",
@@ -932,7 +932,7 @@ dependencies = [
 
 [[package]]
 name = "tgk"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "miniz_oxide",
  "rustix",
@@ -946,14 +946,14 @@ dependencies = [
 
 [[package]]
 name = "tgk-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "divan",
 ]
 
 [[package]]
 name = "tgk-ladybird"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rustix",
  "tgk-core",
@@ -961,14 +961,14 @@ dependencies = [
 
 [[package]]
 name = "tgk-protocol"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "divan",
 ]
 
 [[package]]
 name = "tgk-term"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rustix",
  "signal-hook",
@@ -978,7 +978,7 @@ dependencies = [
 
 [[package]]
 name = "tgk-wgpu"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "tgk",
  "wgpu",
@@ -1428,7 +1428,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xtask"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bpaf",
  "tgk-core",

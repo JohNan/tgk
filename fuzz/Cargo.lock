@@ -138,7 +138,7 @@ dependencies = [
 
 [[package]]
 name = "tgk-core"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "tgk-fuzz"
@@ -153,7 +153,7 @@ dependencies = [
 
 [[package]]
 name = "tgk-ladybird"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rustix",
  "tgk-core",
@@ -161,11 +161,11 @@ dependencies = [
 
 [[package]]
 name = "tgk-protocol"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "tgk-term"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rustix",
  "signal-hook",
