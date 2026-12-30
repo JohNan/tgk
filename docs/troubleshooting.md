@@ -48,12 +48,13 @@ tg --runtime
 
 ### "no Ladybird host" (exit code 4)
 
-- **Installed from a package:** `tg` looks for its bundled runtime at `../libexec/tgk/runtime` relative to `bin/tg`. Make sure you symlinked `bin/tg` onto your `PATH` rather than moving it out of the package directory. If the runtime directory is missing or damaged, reinstall the package.
-- **Built from source:** Source builds don't bundle Ladybird. Build it following [the README](../README.md#building-from-source) and set `TGK_LADYBIRD_HOST` to the host binary.
+- **Apps built with `tgk`, or `tg` built from source:** [Install `tg`](../README.md#installing-tg) so it is on your `PATH`. Any app using `tgk::ladybird` finds the installed `tg` runtime automatically. You can also [build the host from source](../README.md#building-from-source) and set `TGK_LADYBIRD_HOST`.
+- **`tg` installed from a package:** `tg` looks for its bundled runtime at `../libexec/tgk/runtime` relative to `bin/tg`. Symlink `bin/tg` onto your `PATH` instead of moving it out of the package directory, or reinstall the package if the runtime is missing.
+- **If `TGK_LADYBIRD_HOST` is set:** Check that it points to an existing host binary. A broken path fails rather than falling back to an installed `tg`.
 
 ### Protocol version mismatch
 
-If `tg` reports that the host speaks a different protocol version, `TGK_LADYBIRD_HOST` is probably pointing at an older or newer build. Unset `TGK_LADYBIRD_HOST` to use the bundled runtime, or rebuild the host with `cargo xtask host`.
+Keep `tg` and the `tgk` crates in step; the error names which side to update (update `tg` if the host is older, or the app if it was built with older `tgk` crates). If `TGK_LADYBIRD_HOST` is set, unset it to use the installed `tg` runtime, or rebuild the host with `cargo xtask host`.
 
 ## Display and color issues
 

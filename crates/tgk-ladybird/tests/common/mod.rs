@@ -5,7 +5,7 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use tgk_core::{EventSink, RendererEvent};
-use tgk_ladybird::{LadybirdError, LadybirdOptions, locate};
+use tgk_ladybird::{LadybirdOptions, locate};
 
 pub(crate) fn scratch(name: &str) -> PathBuf {
     let directory =
@@ -43,18 +43,16 @@ pub(crate) fn expect<T>(
     }
 }
 
-/// Returns the configured real host binary, or `None` to skip the test when none is installed.
+/// Returns the host set in `TGK_LADYBIRD_HOST`, or `None` to skip when unset or empty.
 ///
-/// Panics if `TGK_LADYBIRD_HOST` is set to a missing or broken path.
+/// Panics if the variable points to a missing file.
 pub(crate) fn real_host() -> Option<PathBuf> {
-    match locate(None) {
-        Ok(location) => Some(location.path),
-        Err(error @ LadybirdError::NotFound) => {
-            eprintln!("skipped: no Ladybird host ({error})");
-            None
-        }
-        Err(error) => panic!("Ladybird host: {error}"),
-    }
+    let Some(host) = std::env::var_os("TGK_LADYBIRD_HOST").filter(|host| !host.is_empty()) else {
+        eprintln!("skipped: TGK_LADYBIRD_HOST is not set");
+        return None;
+    };
+    let location = locate(Some(Path::new(&host))).expect("a Ladybird host");
+    Some(location.path)
 }
 
 pub(crate) fn page(directory: &Path, html: &str) -> String {

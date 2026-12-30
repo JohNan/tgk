@@ -199,16 +199,17 @@ pub(crate) fn rendered_capture(spec: &Json) -> CaptureOptions {
         .fail_on_errors(true)
 }
 
+/// Returns the host set in `TGK_LADYBIRD_HOST`, or `None` to skip when unset or empty.
+///
+/// Panics if the variable points to a missing file.
 #[cfg(test)]
 pub(crate) fn development_host() -> Option<std::path::PathBuf> {
-    match tgk::ladybird::locate(None) {
-        Ok(location) => Some(location.path),
-        Err(error @ LadybirdError::NotFound) => {
-            eprintln!("skipped: no Ladybird host ({error})");
-            None
-        }
-        Err(error) => panic!("Ladybird host: {error}"),
-    }
+    let Some(host) = std::env::var_os("TGK_LADYBIRD_HOST").filter(|host| !host.is_empty()) else {
+        eprintln!("skipped: TGK_LADYBIRD_HOST is not set");
+        return None;
+    };
+    let location = tgk::ladybird::locate(Some(Path::new(&host))).expect("a Ladybird host");
+    Some(location.path)
 }
 
 #[cfg(test)]

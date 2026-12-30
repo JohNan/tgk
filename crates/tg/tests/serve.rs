@@ -34,9 +34,6 @@ impl Server {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        if let Some(host) = common::host() {
-            command.env("TGK_LADYBIRD_HOST", host);
-        }
         let mut child = command.spawn().expect("tg serve starts");
         let stdout = child.stdout.take().expect("its output");
         let (sender, events) = mpsc::channel();

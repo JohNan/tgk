@@ -1,14 +1,16 @@
-//! Bundled Ladybird runtime layout and manifest parsing.
+//! Ladybird runtime layout and manifest parsing.
 //!
 //! A `tgk` Ladybird runtime is a relocatable directory containing `tgk-ladybird-host`, Ladybird's
-//! helper processes, shared libraries, and resources. Release packages place it under [`BUNDLED`]
-//! next to `bin/tg`, where [`locate`](crate::locate) finds it automatically.
+//! helper processes, shared libraries, and resources. Release packages of `tg` place it under
+//! [`BUNDLED`] beside `bin/tg`; [`locate`](crate::locate) finds it both next to the running
+//! executable and through an installed `tg` on `PATH`.
 //!
 //! Each runtime has a `manifest.json` at its root describing its Ladybird revision, protocol
 //! version, target platform, and every file in the bundle (with sizes and SHA-256 digests) so
 //! packages can be verified file by file.
 
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use tgk_core::json::Json;
@@ -49,11 +51,22 @@ pub const BUNDLED: &str = "libexec/tgk/runtime";
 /// as Homebrew's `bin/tg`), or returns `None` if no bundled runtime exists.
 #[must_use]
 pub(crate) fn bundled_directory() -> Option<PathBuf> {
-    let executable = std::env::current_exe().ok()?.canonicalize().ok()?;
-    bundled_beside(&executable)
+    bundled_beside(&std::env::current_exe().ok()?)
+}
+
+/// Resolves the runtime directory of the first `tg` on `PATH` that has one (following symlinks),
+/// or returns `None` if none is found.
+#[must_use]
+pub(crate) fn installed_directory() -> Option<PathBuf> {
+    installed_on(&std::env::var_os("PATH")?)
+}
+
+fn installed_on(path: &OsStr) -> Option<PathBuf> {
+    std::env::split_paths(path).find_map(|directory| bundled_beside(&directory.join("tg")))
 }
 
 fn bundled_beside(executable: &Path) -> Option<PathBuf> {
+    let executable = executable.canonicalize().ok()?;
     let directory = executable.parent()?.parent()?.join(BUNDLED);
     directory.is_dir().then_some(directory)
 }
@@ -640,16 +653,20 @@ pub(crate) mod tests {
         fs::write(&executable, b"").unwrap();
         assert_eq!(bundled_beside(&executable), None);
         fs::create_dir_all(package.join(BUNDLED)).unwrap();
-        assert_eq!(bundled_beside(&executable), Some(package.join(BUNDLED)));
-        // Symlinks (like Homebrew's `bin/tg`) must be canonicalized before locating the bundle.
+        let bundled = Some(package.join(BUNDLED).canonicalize().unwrap());
+        assert_eq!(bundled_beside(&executable), bundled);
+        // Follow symlinks (such as Homebrew's `bin/tg`) into the package directory.
         let link = directory.join("bin/tg");
         fs::create_dir_all(link.parent().unwrap()).unwrap();
         std::os::unix::fs::symlink(&executable, &link).unwrap();
-        assert_eq!(bundled_beside(&link), None);
-        assert_eq!(
-            bundled_beside(&link.canonicalize().unwrap()),
-            Some(package.join(BUNDLED).canonicalize().unwrap())
-        );
+        assert_eq!(bundled_beside(&link), bundled);
+        // Skip an earlier `tg` on `PATH` that has no bundled runtime and keep searching.
+        let other = directory.join("other");
+        fs::create_dir_all(&other).unwrap();
+        fs::write(other.join("tg"), b"").unwrap();
+        let path = std::env::join_paths([&other, link.parent().unwrap()]).unwrap();
+        assert_eq!(installed_on(&path), bundled);
+        assert_eq!(installed_on(other.as_os_str()), None);
         fs::remove_dir_all(&directory).unwrap();
     }
 }

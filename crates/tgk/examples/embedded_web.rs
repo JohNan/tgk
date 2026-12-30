@@ -5,9 +5,10 @@
 //! cargo run -p tgk --example embedded_web -- https://example.com
 //! ```
 //!
-//! Uses [`LadybirdRenderer`] (requires the Ladybird host built with `cargo xtask host`) to render
-//! the page into a virtual placement. Printing the returned placeholder string displays the live
-//! web page wherever those cells appear on screen.
+//! Uses [`LadybirdRenderer`] to render the page into a virtual placement; installing
+//! [`tg`](https://github.com/terminal-graphics/tgk#installing-tg) provides the Ladybird runtime.
+//! Printing the returned placeholder string displays the live web page wherever those cells appear
+//! on screen.
 
 use std::error::Error;
 use std::io::Write as _;

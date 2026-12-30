@@ -1,10 +1,9 @@
 //! Shared test helpers for `tg` integration tests.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use tgk::ladybird::LadybirdError;
 use tgk_protocol::model::{DecodedImage, Media, MediaError};
 use tgk_term::harness::{Harness, Profile, Session, isolate};
 
@@ -74,45 +73,41 @@ pub(crate) const RUNTIME_KEYS: &str = if cfg!(target_os = "macos") {
 pub(crate) fn tg_command() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_tg"));
     isolate(&mut command);
+    command.env("TGK_LADYBIRD_HOST", host());
     command
 }
 
-/// Locates the Ladybird host binary for tests, returning `None` if unavailable.
+/// Returns `TGK_LADYBIRD_HOST`, or [`NO_HOST`] when unset or empty so child `tg` processes never
+/// pick up an installed `tg`.
 ///
-/// Unlike [`host_found`], this never panics on a broken `TGK_LADYBIRD_HOST` because some tests
-/// intentionally point it at a missing path.
-pub(crate) fn host() -> Option<PathBuf> {
-    tgk::ladybird::locate(None)
-        .ok()
-        .map(|location| location.path)
+/// Does not check that the path exists, because some tests point at a missing host on purpose.
+pub(crate) fn host() -> PathBuf {
+    std::env::var_os("TGK_LADYBIRD_HOST")
+        .filter(|host| !host.is_empty())
+        .map_or_else(|| NO_HOST.into(), PathBuf::from)
 }
 
-/// Returns `true` if a Ladybird host is available; skips with a message if not found, or panics
-/// if `TGK_LADYBIRD_HOST` points to an invalid path.
+/// Returns `true` if `TGK_LADYBIRD_HOST` is set, skipping if unset or empty and panicking if it
+/// points to a missing file.
 #[allow(dead_code, reason = "not every test file renders")]
 pub(crate) fn host_found() -> bool {
-    match tgk::ladybird::locate(None) {
-        Ok(_) => true,
-        Err(error @ LadybirdError::NotFound) => {
-            eprintln!("skipped: no Ladybird host ({error})");
-            false
-        }
-        Err(error) => panic!("Ladybird host: {error}"),
+    let host = host();
+    if host == Path::new(NO_HOST) {
+        eprintln!("skipped: TGK_LADYBIRD_HOST is not set");
+        return false;
     }
+    tgk::ladybird::locate(Some(&host)).expect("a Ladybird host");
+    true
 }
 
 /// Non-existent Ladybird host path used to test missing-host behavior.
 #[allow(dead_code, reason = "not every test file runs tg without a host")]
 pub(crate) const NO_HOST: &str = "/nonexistent/tgk-ladybird-host";
 
-/// Creates a PTY harness for `profile` with `TGK_LADYBIRD_HOST` forwarded if available.
+/// Creates a PTY harness for `profile` with `TGK_LADYBIRD_HOST` set from [`host`].
 #[allow(dead_code, reason = "not every test file uses the harness")]
 pub(crate) fn harness(profile: Profile) -> Harness {
-    let harness = Harness::new(profile);
-    match host() {
-        Some(host) => harness.env("TGK_LADYBIRD_HOST", host),
-        None => harness,
-    }
+    Harness::new(profile).env("TGK_LADYBIRD_HOST", host())
 }
 
 /// Sends Ctrl+Q (Kitty keyboard encoding) and verifies `tg` exits cleanly and restores the screen.

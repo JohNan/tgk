@@ -1,7 +1,8 @@
 //! Integration tests for [`LadybirdRenderer`] and [`ImageDecoder`].
 //!
-//! Includes both fake shell-script hosts (always run) and real `tgk-ladybird-host` tests (run
-//! whenever `TGK_LADYBIRD_HOST` or a bundled runtime is available, skipped otherwise).
+//! Includes fake shell-script hosts (always run) and real `tgk-ladybird-host` tests. Real-host
+//! tests take their host only from `TGK_LADYBIRD_HOST` and skip when it is unset or empty; they
+//! never use an installed `tg`, which may bundle a different Ladybird revision.
 
 mod common;
 
@@ -85,12 +86,7 @@ fn hosts_of_another_protocol_version_are_refused() {
         matches!(error, LadybirdError::Version { ref found, .. } if found.major == protocol::VERSION.major + 1),
         "{error}"
     );
-    let message = error.to_string();
-    assert!(
-        message.contains("use the Ladybird runtime bundled with tg")
-            && message.contains("rebuild the host with `cargo xtask host`"),
-        "{message}"
-    );
+    assert!(error.to_string().contains("update this app"), "{error}");
 }
 
 #[test]
@@ -106,10 +102,9 @@ fn hosts_of_an_older_minor_version_are_refused() {
     });
     let host = fake_host(&directory, &[older], "cat >/dev/null");
     let decoder = ImageDecoder::new(&options(&host)).unwrap();
-    assert!(matches!(
-        decoder.decode(vec![1]),
-        Err(LadybirdError::Version { .. })
-    ));
+    let error = decoder.decode(vec![1]).unwrap_err();
+    assert!(matches!(error, LadybirdError::Version { .. }), "{error}");
+    assert!(error.to_string().contains("update tg"), "{error}");
     assert!(matches!(
         options(&host).check(),
         Err(LadybirdError::Version { .. })

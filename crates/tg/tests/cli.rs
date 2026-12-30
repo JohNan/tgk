@@ -193,7 +193,7 @@ fn runtime() {
             env!("CARGO_PKG_VERSION")
         );
         assert!(lines[0].starts_with(&described), "{args:?}: {text}");
-        let host = common::host().expect("the host found");
+        let host = common::host();
         assert_eq!(lines[1..], [host.display().to_string()], "{args:?}: {text}");
     }
 }
@@ -342,9 +342,6 @@ fn tg_with_input(args: &[&str], env: &[(&str, &str)], input: &[u8]) -> Output {
     use std::process::Stdio;
 
     let mut command = common::tg_command();
-    if let Some(host) = common::host() {
-        command.env("TGK_LADYBIRD_HOST", host);
-    }
     let mut child = command
         .args(args)
         .envs(env.iter().copied())

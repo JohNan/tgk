@@ -31,8 +31,8 @@ const RING_SLOTS: u32 = 2;
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
 pub struct LadybirdOptions {
-    /// Explicit path to `tgk-ladybird-host`; if unset, falls back to `TGK_LADYBIRD_HOST` and then
-    /// the bundled runtime.
+    /// Explicit path to `tgk-ladybird-host`; if unset, [`locate`](crate::locate) searches for a
+    /// host automatically.
     pub host: Option<PathBuf>,
     /// File path to append host stdout/stderr to; if unset, output is sent to `/dev/null`.
     pub log: Option<PathBuf>,
@@ -47,7 +47,8 @@ impl LadybirdOptions {
         Self::default()
     }
 
-    /// Sets an explicit path to the host executable.
+    /// Sets an explicit path to the host executable, overriding [`locate`](crate::locate)'s
+    /// default search.
     #[must_use]
     pub fn host(mut self, host: Option<PathBuf>) -> Self {
         self.host = host;

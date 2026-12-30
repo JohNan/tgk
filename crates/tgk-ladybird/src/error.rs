@@ -7,20 +7,21 @@ use std::process::ExitStatus;
 
 use crate::manifest::ManifestError;
 use crate::protocol::wire::DecodeError;
-use crate::protocol::{TooLarge, Version};
+use crate::protocol::{TooLarge, VERSION, Version};
 
 /// Errors returned when locating, launching, or communicating with `tgk-ladybird-host`.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum LadybirdError {
-    /// No host binary was configured, and no bundled runtime was found next to the executable.
+    /// No host binary was configured and no Ladybird runtime was found (see
+    /// [`locate`](crate::locate)).
     NotFound,
-    /// The configured or bundled host path does not exist.
+    /// The resolved host path does not exist.
     Missing {
         /// Path that was checked.
         path: PathBuf,
     },
-    /// The bundled runtime's `manifest.json` could not be read or parsed.
+    /// A runtime's `manifest.json` could not be read or parsed.
     Manifest(ManifestError),
     /// Spawning the host process failed.
     Spawn {
@@ -96,13 +97,18 @@ impl fmt::Display for LadybirdError {
             Self::Spawn { path, source } => {
                 write!(f, "failed to start {}: {source}", path.display())
             }
-            Self::Version { path, found } => write!(
-                f,
-                "{} uses protocol {found}, but tgk requires {}: use the Ladybird runtime bundled \
-                 with tg, or rebuild the host with `cargo xtask host`",
-                path.display(),
-                crate::protocol::VERSION,
-            ),
+            Self::Version { path, found } => {
+                let fix = if found.major > VERSION.major {
+                    "update this app (built with an older tgk)"
+                } else {
+                    "update tg, or rebuild the host with `cargo xtask host`"
+                };
+                write!(
+                    f,
+                    "{} uses protocol {found}, but tgk requires {VERSION}: {fix}",
+                    path.display()
+                )
+            }
             Self::NoHello { path } => {
                 write!(f, "{} timed out before sending its hello", path.display())
             }
@@ -199,9 +205,19 @@ mod tests {
         assert_eq!(
             error.to_string(),
             format!(
-                "/h uses protocol 9.1, but tgk requires {}: use the Ladybird runtime bundled with \
-                 tg, or rebuild the host with `cargo xtask host`",
-                crate::protocol::VERSION
+                "/h uses protocol 9.1, but tgk requires {VERSION}: update this app (built with an \
+                 older tgk)"
+            )
+        );
+        let older = LadybirdError::Version {
+            path: "/h".into(),
+            found: Version { major: 0, minor: 9 },
+        };
+        assert_eq!(
+            older.to_string(),
+            format!(
+                "/h uses protocol 0.9, but tgk requires {VERSION}: update tg, or rebuild the host \
+                 with `cargo xtask host`"
             )
         );
         assert!(error.is_unavailable());

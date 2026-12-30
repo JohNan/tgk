@@ -6,6 +6,10 @@
 //! page through [`Page`] and the injected [`BRIDGE`] script. [`ImageDecoder`] uses a dedicated host
 //! process to run Ladybird's sandboxed image decoder.
 //!
+//! The Ladybird runtime comes with the `tg` command-line app:
+//! [install `tg`](https://github.com/terminal-graphics/tgk#installing-tg) and any app using this
+//! crate finds it automatically (see [`locate`] for the lookup order).
+//!
 //! ```no_run
 //! use tgk_core::{EventSink, PixelSize, Renderer, RendererEvent, Viewport};
 //! use tgk_ladybird::{LadybirdOptions, LadybirdRenderer};
