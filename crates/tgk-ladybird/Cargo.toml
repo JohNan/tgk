@@ -5,7 +5,10 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-publish.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords = ["terminal", "browser", "ladybird", "web"]
+categories = ["graphics", "rendering::engine"]
 
 [dependencies]
 rustix.workspace = true

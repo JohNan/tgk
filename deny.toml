@@ -140,7 +140,7 @@ skip = [
     { crate = "syn@2.0.119", reason = "divan-macros (benchmarks only) still uses syn 2 while bytemuck_derive uses syn 3" },
 ]
 wildcards = "deny"
-# Unpublished workspace path dependencies don't carry version numbers.
+# `tgk` has a versionless path dev-dependency on itself to enable `png-decode` for tests.
 allow-wildcard-paths = true
 
 [sources]

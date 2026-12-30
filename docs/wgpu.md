@@ -10,15 +10,14 @@ Presenting waits for the GPU to finish the frame before returning, so there is n
 
 ## Setup
 
-Add `tgk` and `tgk-wgpu` to your `Cargo.toml`:
+Add `tgk` and `tgk-wgpu` to your project:
 
-```toml
-[dependencies]
-tgk = { git = "https://github.com/terminal-graphics/tgk", default-features = false }
-tgk-wgpu = { git = "https://github.com/terminal-graphics/tgk" }
+```sh
+cargo add tgk --no-default-features
+cargo add tgk-wgpu
 ```
 
-`default-features = false` turns off `tgk`'s `ladybird` web-rendering feature, which a wgpu app doesn't need. Import wgpu via `tgk_wgpu::wgpu` (or depend on the same version in your own `Cargo.toml`) so your wgpu types match `GpuCanvas`.
+`--no-default-features` turns off `tgk`'s `ladybird` web-rendering feature, which a wgpu app doesn't need. Import wgpu via `tgk_wgpu::wgpu` (or depend on the same version in your own `Cargo.toml`) so your wgpu types match `GpuCanvas`.
 
 ## Your first canvas
 

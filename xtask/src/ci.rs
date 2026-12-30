@@ -50,6 +50,18 @@ fn steps(host_path: Option<&Path>) -> Result<Vec<Step>, Error> {
         )
         .env("RUSTDOCFLAGS", "-D warnings"),
         Step::cargo("dependency policy", ["deny", "--locked", "check"]),
+        // Catch crates that rely on files outside their own directory: they build in the
+        // workspace, but fail once packaged for crates.io.
+        Step::cargo(
+            "crates.io packages",
+            [
+                "publish",
+                "--workspace",
+                "--dry-run",
+                "--allow-dirty",
+                "--locked",
+            ],
+        ),
     ]);
     // Hold Linux-only code to the same warning-free clippy bar as the host platform.
     steps.extend(LINUX_TARGETS.map(|target| {

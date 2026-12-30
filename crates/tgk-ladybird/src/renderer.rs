@@ -20,7 +20,7 @@ use crate::ring::{BYTES_PER_PIXEL, Ring};
 use crate::session::{Session, Shared, clone_error};
 
 /// JavaScript page bridge injected by the host after load (and embedded in `tgk`-generated pages).
-pub const BRIDGE: &str = include_str!("../../../assets/templates/bridge.js");
+pub const BRIDGE: &str = include_str!("bridge.js");
 
 const STOP_TIMEOUT: Duration = Duration::from_secs(2);
 

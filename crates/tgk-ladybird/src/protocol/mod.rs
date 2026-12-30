@@ -1251,14 +1251,4 @@ mod tests {
             })
         );
     }
-
-    #[test]
-    fn the_golden_vectors_are_current() {
-        let file = include_str!("../../../../hosts/ladybird/tests/protocol-vectors.txt");
-        assert!(
-            file == golden_vectors(),
-            "hosts/ladybird/tests/protocol-vectors.txt is out of date; regenerate it with `cargo \
-             xtask gen-host-protocol`"
-        );
-    }
 }

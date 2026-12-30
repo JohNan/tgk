@@ -5,7 +5,13 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-publish.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords = ["terminal", "graphics", "kitty", "ansi", "escape"]
+categories = ["command-line-interface", "encoding", "parser-implementations"]
+
+[package.metadata.docs.rs]
+all-features = true
 
 # Zero runtime dependencies by design.
 

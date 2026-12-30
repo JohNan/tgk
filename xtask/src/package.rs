@@ -34,8 +34,8 @@ const COMPLETIONS: [(&str, &str); 3] = [
     ("fish", "share/fish/vendor_completions.d/tg.fish"),
 ];
 
-const HOMEPAGE: &str = "https://www.tgk.dev";
-const REPOSITORY: &str = "https://github.com/terminal-graphics/tgk";
+const HOMEPAGE: &str = env!("CARGO_PKG_HOMEPAGE");
+const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 
 /// Sample chart spec used to verify the packaged `tg` binary end-to-end.
 const CHART: &str = r#"{"animation": false, "xAxis": {"type": "category", "data": ["a", "b", "c"]}, "yAxis": {"type": "value"}, "series": [{"type": "bar", "data": [1, 3, 2]}]}"#;

@@ -7,7 +7,10 @@
 //!
 //! [`Terminal`] owns the live session, [`Capabilities`] holds what the startup probe discovered,
 //! and [`TermEvent`] delivers input, replies, signals, and write confirmations to an [`EventSink`].
+//!
+//! Most apps should use [`tgk`](https://docs.rs/tgk), which re-exports this crate as `tgk::term`.
 
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![forbid(unsafe_code)]
 // Library code must not write directly to stdout or stderr; all terminal output goes through tgk's writer.
 #![warn(clippy::print_stdout, clippy::print_stderr)]

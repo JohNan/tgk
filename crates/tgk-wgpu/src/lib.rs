@@ -10,6 +10,9 @@
 //! with [`TextLayer`](tgk::TextLayer) to draw crisp terminal text over your pixels; text updates
 //! ship in the same synchronized update as the frame.
 //!
+//! For a walkthrough and more examples, see the
+//! [wgpu guide](https://github.com/terminal-graphics/tgk/blob/main/docs/wgpu.md).
+//!
 //! # Example
 //!
 //! ```no_run
@@ -65,6 +68,10 @@ use tgk::{
 };
 /// Re-exported `wgpu` crate so callers share the exact same version as `tgk-wgpu`.
 pub use wgpu;
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeExamples;
 
 /// Texture format used by [`GpuCanvas`] frames: 8-bit RGBA with sRGB encoding.
 ///

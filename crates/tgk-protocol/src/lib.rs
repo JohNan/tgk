@@ -4,8 +4,10 @@
 //! Terminal Graphics Protocol commands, Unicode placeholders, and other control sequences, parsers
 //! for terminal replies, and an optional in-memory terminal model for testing.
 //!
-//! This crate performs no I/O and has zero runtime dependencies.
+//! Most apps should use [`tgk`](https://docs.rs/tgk), which re-exports this crate as
+//! `tgk::protocol`.
 
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![forbid(unsafe_code)]
 // Library code must not write directly to stdout or stderr; all terminal output goes through tgk's writer.
 #![warn(clippy::print_stdout, clippy::print_stderr)]

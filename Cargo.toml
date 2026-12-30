@@ -8,7 +8,8 @@ edition = "2024"
 # Keep in sync with rust-toolchain.toml (verified by xtask tests).
 rust-version = "1.100"
 license = "MIT"
-publish = false
+repository = "https://github.com/terminal-graphics/tgk"
+homepage = "https://www.tgk.dev"
 
 [workspace.dependencies]
 # External crates also need an allowlist entry in deny.toml.
@@ -28,11 +29,11 @@ rustix = { version = "1.1.6", default-features = false, features = [
 signal-hook = { version = "0.4.6", default-features = false, features = ["iterator"] }
 supports-color = "3.0.2"
 unicode-width = { version = "0.2.3", default-features = false }
-tgk = { path = "crates/tgk" }
-tgk-core = { path = "crates/tgk-core" }
-tgk-ladybird = { path = "crates/tgk-ladybird" }
-tgk-protocol = { path = "crates/tgk-protocol" }
-tgk-term = { path = "crates/tgk-term" }
+tgk = { version = "=0.2.0", path = "crates/tgk" }
+tgk-core = { version = "=0.2.0", path = "crates/tgk-core" }
+tgk-ladybird = { version = "=0.2.0", path = "crates/tgk-ladybird" }
+tgk-protocol = { version = "=0.2.0", path = "crates/tgk-protocol" }
+tgk-term = { version = "=0.2.0", path = "crates/tgk-term" }
 # Native backends only: Metal on macOS, Vulkan and OpenGL ES on Linux.
 wgpu = { version = "31.0.1", default-features = false, features = [
     "std",

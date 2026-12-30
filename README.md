@@ -141,6 +141,12 @@ There are two recommended ways to draw:
 
 Other renderers (CPU rasterizers or other GPU APIs) can push pixels the same way; the wgpu guide walks through the pattern.
 
+Add `tgk` to your project:
+
+```sh
+cargo add tgk
+```
+
 Here's a minimal example that draws an image inline in the scrollback:
 
 ```rust
@@ -168,8 +174,9 @@ cargo run -p tgk --example live_pixels      # animate pixels full-screen from a 
 cargo run -p tgk-wgpu --example hello_gpu   # animate a wgpu shader with terminal text on top
 cargo run -p tgk-wgpu --example mandelbrot  # render a Mandelbrot set with wgpu into scrollback
 cargo run -p tgk --example embedded_web     # embed a live web page using Unicode placeholders
-cargo doc -p tgk --open                     # browse the full Rust API docs
 ```
+
+Browse the Rust API docs on [docs.rs](https://docs.rs/tgk) (and [docs.rs/tgk-wgpu](https://docs.rs/tgk-wgpu)).
 
 ## How it works
 
@@ -218,8 +225,6 @@ tg --bpaf-complete-style-bash > ~/.local/share/bash-completion/completions/tg
 cargo install --locked cargo-deny
 cargo xtask ci
 ```
-
-`cargo xtask ci` runs formatting, Clippy (including Linux cross-checks), tests, rustdoc, and `cargo-deny`. If you've built the Ladybird host, it runs the host integration tests automatically too.
 
 ## More documentation
 

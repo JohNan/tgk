@@ -12,7 +12,7 @@ A release is triggered by pushing a signed `vX.Y.Z` tag. GitHub Actions builds t
 
 ## Cutting a release
 
-1. Bump `version` in `Cargo.toml` and commit the change.
+1. Bump `version` under `[workspace.package]` and the exact `tgk` crate versions under `[workspace.dependencies]` in `Cargo.toml`, then commit the change.
 2. If the [Ladybird workflow](../.github/workflows/ladybird.yml) is running, let it finish first so the release can use its [saved builds](#saved-ladybird-builds). Then create a signed tag and push it:
 
    ```sh
@@ -24,6 +24,13 @@ A release is triggered by pushing a signed `vX.Y.Z` tag. GitHub Actions builds t
 4. Review the draft release: download the assets, verify the checksums and attestations (see `SECURITY.md`), and test the macOS `.zip` downloaded through a browser so Gatekeeper verifies it.
 5. Add release notes to the draft and publish it.
 6. Copy the workflow's `homebrew-cask` artifact into `terminal-graphics/homebrew-tap` as `Casks/tgk.rb` and push.
+7. Check out the release tag and publish the library crates to crates.io:
+
+   ```sh
+   cargo publish --workspace --locked
+   ```
+
+   This skips `tg` and `xtask`, and requires a crates.io token (`cargo login`) for a crate owner. Published versions can't be replaced (only yanked), so run this after the GitHub release is published. docs.rs then builds the API docs automatically.
 
 ### Saved Ladybird builds
 

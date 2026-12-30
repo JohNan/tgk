@@ -5,7 +5,13 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-publish.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords = ["terminal", "graphics", "tui", "kitty", "images"]
+categories = ["command-line-interface", "graphics", "rendering"]
+
+[package.metadata.docs.rs]
+all-features = true
 
 [features]
 default = ["ladybird"]
@@ -24,7 +30,8 @@ tgk-term.workspace = true
 unicode-width.workspace = true
 
 [dev-dependencies]
-# Enable `png-decode` so integration tests can decode the PNG data `tgk` sends.
+# Enable `png-decode` for integration tests. Left without a version so Cargo strips this
+# self-dependency when packaging `tgk` for crates.io (a crate cannot depend on itself).
 tgk = { path = ".", features = ["png-decode"] }
 rustix = { workspace = true, features = ["time"] }
 tgk-protocol = { workspace = true, features = ["model"] }

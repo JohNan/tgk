@@ -37,13 +37,34 @@
 //! # Ok::<(), tgk::AppError>(())
 //! ```
 //!
-//! See the crate examples for complete programs:
-//! - `picture` — renders an image into scrollback
-//! - `live_pixels` — animates custom pixels full-screen from a background thread (`cargo run -p tgk --example live_pixels`)
-//! - `embedded_web` — embeds a live web page inside terminal text output
+//! # Web content
+//!
+//! The `ladybird` module renders web pages, charts, SVG, and image formats other than PNG using
+//! Ladybird, a browser engine that runs in a separate process. Its runtime comes with the `tg`
+//! command-line app: [install `tg`](https://github.com/terminal-graphics/tgk#installing-tg) and
+//! any app built with `tgk` finds it automatically with no configuration.
+//!
+//! # Cargo features
+//!
+//! - `ladybird` (on by default): enables `tgk::ladybird` for web rendering and image decoding.
+//!   Apps that do not show web content (such as `tgk-wgpu` apps) can disable it with
+//!   `default-features = false`.
+//! - `png-decode`: enables `tgk::png::decode` for visual regression tests.
+//!
+//! # Examples
+//!
+//! Complete programs live in the repository under [`crates/tgk/examples`][tgk-examples] and
+//! [`crates/tgk-wgpu/examples`][wgpu-examples]:
+//! - `picture`: renders an image into scrollback
+//! - `live_pixels`: animates custom pixels full-screen from a background thread
+//! - `embedded_web`: embeds a live web page inside terminal text output
 //! - `hello_gpu` and `mandelbrot` (in `tgk-wgpu`): animate a full-screen wgpu shader with text on
 //!   top, or render inline into scrollback
+//!
+//! [tgk-examples]: https://github.com/terminal-graphics/tgk/tree/main/crates/tgk/examples
+//! [wgpu-examples]: https://github.com/terminal-graphics/tgk/tree/main/crates/tgk-wgpu/examples
 
+#![cfg_attr(docsrs, feature(doc_cfg))]
 // Only the shared-memory mapping module (`shm`) is allowed to use `unsafe`.
 #![deny(unsafe_code)]
 // Library code must never write directly to stdout or stderr; all terminal output goes through
@@ -108,3 +129,7 @@ pub use tgk_protocol::sequence::TextAttributes;
 /// Terminal session management, raw mode, input parsing, capability probing, and buffered output
 /// (re-exported `tgk-term`).
 pub use tgk_term as term;
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeExamples;
