@@ -12,21 +12,22 @@ This page covers the terminals tested with tgk: what works in each, how well the
 | [Rex](https://www.superlogical.com/rex/) | 1.0.2, server 1.0.1 | Full support | Fair |
 | [cmux](https://cmux.com) | 0.65.2 (113) | Minor gaps: animated images | Excellent |
 | [Herdr](https://herdr.dev) | 0.1.21, herdr-core 0.1.23 | Minor gaps: animated images, picture placement | Excellent |
+| [kmp-terminal](https://github.com/JohNan/kmp-terminal-emulator) | 1.3.0 | Full support | Inline only (not benchmarked) |
 
 - **Features:** *Full support* means everything in the [details table](#details) works. *Minor gaps* notes the exceptions.
 - **Performance:** How full-window animation runs over the fastest transport the terminal offers. *Excellent* holds 60 fps at full resolution. *Good* holds 60 fps by lowering resolution while things move. *Fair* means frames slow down or arrive unevenly during heavy motion.
 
 ## Details
 
-| | Ghostty | kitty | iTerm2 | Rex | cmux | Herdr |
-|---|---|---|---|---|---|---|
-| Pictures and charts | ✓ | ✓ | ✓ | ✓ | ✓ | Can land too high |
-| Animated images | ✓ | ✓ | First frame only | ✓ | First frame only | First frame only |
-| Live and full-screen views | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Mouse and keyboard | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Over SSH | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Shared memory | ✓ | ✓ | ✓ | Compressed by Rex | ✓ | ✗ |
-| Full-window motion | 60 fps, full resolution | 60 fps, full resolution | 60 fps, full resolution | About 50 fps, lower resolution | 60 fps, full resolution | 60 fps, full resolution |
+| | Ghostty | kitty | iTerm2 | Rex | cmux | Herdr | kmp-terminal |
+|---|---|---|---|---|---|---|---|
+| Pictures and charts | ✓ | ✓ | ✓ | ✓ | ✓ | Can land too high | ✓ |
+| Animated images | ✓ | ✓ | First frame only | ✓ | First frame only | First frame only | ✓ |
+| Live and full-screen views | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Mouse and keyboard | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Over SSH | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Shared memory | ✓ | ✓ | ✓ | Compressed by Rex | ✓ | ✗ | ✗ |
+| Full-window motion | 60 fps, full resolution | 60 fps, full resolution | 60 fps, full resolution | About 50 fps, lower resolution | 60 fps, full resolution | 60 fps, full resolution | Inline only (not benchmarked) |
 
 Pictures and charts are what `tg show` and `tg chart` leave in your scrollback. Live and full-screen views include live and interactive charts, `tg web`, and `tg demo`.
 
@@ -90,6 +91,13 @@ Tested: Herdr 0.1.21 with herdr-core 0.1.23.
 - **Pictures can land too high:** Herdr answers some terminal queries out of order: its reply to the extended cursor position query (DECXCPR) arrives after replies to later queries. When there's blank space below the cursor (such as after `clear` or in a new tab), pictures and charts land too high, overlapping the lines above them. At the bottom of a full screen, they land where they should. Full-screen views aren't affected.
 - **Animated images:** Herdr's window doesn't play image animations, so animated images show only their first frame.
 - **Colors:** Unlike other libghostty-based terminals, Herdr doesn't support Display P3 color profiles and displays pictures in sRGB like its text. tgk detects Herdr via its `HC_TERMINAL_ID` environment variable and leaves colors unconverted.
+
+## kmp-terminal
+
+Tested: kmp-terminal 1.3.0 over SSH (via [SSH Client for Android](https://play.google.com/store/apps/details?id=com.johnan.sshclient) 1.2.3).
+
+- **Inline only:** kmp-terminal accepts pixels inline (`t=d`), not through shared memory or local files. It supports PNG (`f=100`), partial frame edits (`a=f` with `r=1` and `X=1`), frame-to-frame copies (`a=c`), image animations (`a=a`), Unicode placeholders (`U=1`), Kitty 0.50.0 feature queries (`a=q,e=...`), transient usage hints (`N=1`), and all probed DEC modes (`1016`, `2026`, `2048`, `2031`, `2033`, `1004`, `2004`) plus the Kitty keyboard protocol.
+- **Colors:** Uses sRGB for both text and pictures (no Display P3 color correction needed).
 
 ## Checking your terminal
 

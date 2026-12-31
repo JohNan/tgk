@@ -27,6 +27,7 @@ tgk is tested and supported on:
 - [Rex](https://www.superlogical.com/rex/)
 - [cmux](https://cmux.com)
 - [Herdr](https://herdr.dev)
+- [kmp-terminal](https://github.com/JohNan/kmp-terminal-emulator)
 
 tgk also works over SSH, inside tmux, and in any terminal that supports the [Terminal Graphics Protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/) (also known as the Kitty graphics protocol). See [terminal compatibility notes](docs/compatibility.md).
 
